@@ -13,3 +13,4 @@ RunAfter=Run %1 after installation
 Other=Other:
 SourceFile=%1 Source File
 OpenWithContextMenu=Open w&ith %1
+AppDescription=The fast, native code editor and agent workspace.
