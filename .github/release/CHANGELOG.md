@@ -9,6 +9,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Fix Chinese and other input methods stopping on Linux X11.
 - Fix Node.js language servers failing in projects with old node versions pinned.
 - Fix config files opening as JSON instead of JSONC.
+- List Wu under Windows Settings > Apps > Default apps.
 
 ## 1.5.0 - 2026-11-22
 

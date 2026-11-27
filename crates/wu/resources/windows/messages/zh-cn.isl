@@ -7,3 +7,4 @@ RunAfter=安装后运行 %1
 Other=其他:
 SourceFile=%1 源文件
 OpenWithContextMenu=通过 %1 打开
+AppDescription=快速的原生代码编辑器和智能体工作区。
