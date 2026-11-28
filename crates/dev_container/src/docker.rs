@@ -280,6 +280,28 @@ impl Docker {
         command.arg("config");
         command
     }
+
+    fn create_docker_exec(
+        &self,
+        container_id: &str,
+        remote_folder: &str,
+        user: &str,
+        env: &HashMap<String, String>,
+        inner_command: Command,
+    ) -> Command {
+        let mut command = Command::new(&self.docker_cli);
+
+        command.args(&["exec", "-w", remote_folder, "-u", user]);
+
+        for (key, value) in env {
+            command.args(["-e", &format!("{key}={value}")]);
+        }
+
+        command.arg(container_id);
+        command.arg(inner_command.get_program());
+        command.args(inner_command.get_args());
+        command
+    }
 }
 
 #[async_trait]
@@ -362,28 +384,8 @@ impl DockerClient for Docker {
         env: &HashMap<String, String>,
         inner_command: Command,
     ) -> Result<(), DevContainerError> {
-        let mut command = Command::new(&self.docker_cli);
-
-        command.args(&["exec", "-w", remote_folder, "-u", user]);
-
-        for (k, v) in env.iter() {
-            command.arg("-e");
-            let env_declaration = format!("{}={}", k, v);
-            command.arg(&env_declaration);
-        }
-
-        command.arg(container_id);
-
-        command.arg("sh");
-
-        let mut inner_program_script: Vec<String> =
-            vec![inner_command.get_program().display().to_string()];
-        let mut args: Vec<String> = inner_command
-            .get_args()
-            .map(|arg| arg.display().to_string())
-            .collect();
-        inner_program_script.append(&mut args);
-        command.args(&["-c", &inner_program_script.join(" ")]);
+        let mut command =
+            self.create_docker_exec(container_id, remote_folder, user, env, inner_command);
 
         let output = command.output().await.map_err(|e| {
             log::error!("Error running command {e} in container exec");
@@ -770,7 +772,6 @@ mod test {
             parse_find_process_output,
         },
     };
-    #[cfg(not(target_os = "windows"))]
     use util::command::Command;
 
     #[test]
@@ -888,6 +889,39 @@ mod test {
                 OsStr::new("inspect"),
                 OsStr::new("--format={{json . }}"),
                 OsStr::new(given_id)
+            ]
+        )
+    }
+
+    #[test]
+    fn should_pass_docker_exec_arguments_without_rejoining() {
+        let docker = Docker {
+            docker_cli: "docker".to_string(),
+            has_buildx: false,
+        };
+        let mut inner_command = Command::new("/bin/sh");
+        inner_command.args(["-c", "npm install"]);
+
+        let command = docker.create_docker_exec(
+            "container",
+            "/workspace",
+            "root",
+            &HashMap::new(),
+            inner_command,
+        );
+
+        assert_eq!(
+            command.get_args().collect::<Vec<&OsStr>>(),
+            vec![
+                OsStr::new("exec"),
+                OsStr::new("-w"),
+                OsStr::new("/workspace"),
+                OsStr::new("-u"),
+                OsStr::new("root"),
+                OsStr::new("container"),
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new("npm install"),
             ]
         )
     }
