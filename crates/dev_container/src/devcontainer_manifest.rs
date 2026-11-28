@@ -2375,14 +2375,16 @@ RUN sed -i -E 's/((^|\s)PATH=)([^\$]*)$/\1\${PATH:-\3}/g' /etc/profile || true
                     for command_name in script_commands.keys() {
                         log::debug!("Running post start command {command_name}");
                     }
-                    let script = post_start_marker_script(started_at, script_commands);
+                    let script = post_start_marker_script(started_at, script_commands)?;
+                    let mut command = Command::new("/bin/sh");
+                    command.arg("-c").arg(script);
                     self.docker_client
                         .run_docker_exec(
                             &devcontainer_up.container_id,
                             &remote_folder,
                             &devcontainer_up.remote_user,
                             &devcontainer_up.remote_env,
-                            Command::new(script),
+                            command,
                         )
                         .await?;
                 }
@@ -3330,18 +3332,14 @@ fn escape_compose_interpolation(value: &str) -> String {
     value.replace('$', "$$")
 }
 
-fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-fn command_to_shell_string(command: &Command) -> String {
-    let mut command_parts = vec![command.get_program().display().to_string()];
-    command_parts.extend(command.get_args().map(|arg| arg.display().to_string()));
-    command_parts.join(" ")
-}
-
-fn post_start_marker_script(started_at: &str, script_commands: HashMap<String, Command>) -> String {
-    let started_at = shell_single_quote(started_at);
+fn post_start_marker_script(
+    started_at: &str,
+    script_commands: HashMap<String, Command>,
+) -> Result<String, DevContainerError> {
+    let started_at = shlex::try_quote(started_at).map_err(|e| {
+        log::error!("Error escaping post start timestamp {started_at}: {e}");
+        DevContainerError::DevContainerParseFailed
+    })?;
     let mut script = format!(
         r#"user_id="$(id -u)"
 home_directory="${{HOME:-}}"
@@ -3365,7 +3363,16 @@ fi
 "#,
     );
     for command in script_commands.into_values() {
-        script.push_str(&command_to_shell_string(&command));
+        let command_parts: Vec<String> = std::iter::once(command.get_program())
+            .chain(command.get_args())
+            .map(|part| part.display().to_string())
+            .collect();
+        let command_line =
+            shlex::try_join(command_parts.iter().map(String::as_str)).map_err(|e| {
+                log::error!("Error escaping post start command {command_parts:?}: {e}");
+                DevContainerError::DevContainerParseFailed
+            })?;
+        script.push_str(&command_line);
         script.push_str("\ncommand_status=$?\n");
         script.push_str("[ \"$command_status\" -eq 0 ] || exit \"$command_status\"\n");
     }
@@ -3374,7 +3381,7 @@ fi
   printf '%s' "$started_at" > "$marker" || exit $?
 fi"#,
     );
-    script
+    Ok(script)
 }
 
 fn build_devcontainer_metadata_entry(
@@ -4061,15 +4068,24 @@ mod test {
             .lock()
             .unwrap();
         assert_eq!(docker_exec_commands.len(), 2);
-        let post_start_script = docker_exec_commands[0]
+        assert_eq!(
+            docker_exec_commands[0]._inner_command.get_program(),
+            "/bin/sh"
+        );
+        let post_start_args = docker_exec_commands[0]
             ._inner_command
-            .get_program()
+            .get_args()
+            .collect::<Vec<_>>();
+        assert_eq!(post_start_args.first(), Some(&OsStr::new("-c")));
+        let post_start_script = post_start_args
+            .get(1)
+            .expect("post start script should be passed to sh -c")
             .to_string_lossy();
         assert!(post_start_script.contains("marker_directory=\"$home_directory/.devcontainer\""));
         assert!(post_start_script.contains("marker=\"$marker_directory/.postStartCommandMarker\""));
         assert!(!post_start_script.contains("/tmp/zed-devcontainer"));
         assert!(post_start_script.contains(
-            "echo post-start\ncommand_status=$?\n[ \"$command_status\" -eq 0 ] || exit \"$command_status\""
+            "/bin/sh -c 'echo post-start'\ncommand_status=$?\n[ \"$command_status\" -eq 0 ] || exit \"$command_status\""
         ));
         assert!(
             post_start_script.find("echo post-start").unwrap()
@@ -4097,7 +4113,8 @@ mod test {
         let script = super::post_start_marker_script(
             "2026-06-23T10:00:00Z",
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("post start script should be built");
 
         let output = run_shell_script(&script, Path::new("/dev/null"));
 
@@ -4117,12 +4134,13 @@ mod test {
         let marker = home_directory
             .join(".devcontainer")
             .join(".postStartCommandMarker");
-        let mut command = Command::new("true");
-        command.arg("&");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "true &"]);
         let script = super::post_start_marker_script(
             started_at,
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("post start script should be built");
 
         let output = run_shell_script(&script, &home_directory);
 
@@ -4152,7 +4170,8 @@ mod test {
         let script = super::post_start_marker_script(
             started_at,
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("post start script should be built");
 
         let output = run_shell_script(&script, &home_directory);
         assert!(
@@ -4190,7 +4209,8 @@ mod test {
         let script = super::post_start_marker_script(
             "2026-06-23T10:00:00Z",
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("post start script should be built");
 
         let output = run_shell_script(&script, &home_directory);
 
@@ -4211,7 +4231,8 @@ mod test {
         let script = super::post_start_marker_script(
             "2026-06-23T10:00:00Z",
             HashMap::from([("default".to_string(), Command::new("false"))]),
-        );
+        )
+        .expect("post start script should be built");
 
         let output = run_shell_script(&script, &home_directory);
 
