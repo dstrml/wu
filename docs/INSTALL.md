@@ -4,6 +4,16 @@ All releases are available [here](https://github.com/dstrml/wu/releases/latest).
 
 ### macOS (Apple Silicon and Intel)
 
+#### Homebrew
+
+```sh
+brew install --cask dstrml/wu/wu
+```
+
+This installs Wu.app and adds the `wu` command. Wu is not signed with an Apple Developer certificate yet, so if macOS blocks the first launch, follow the quarantine steps below.
+
+#### Manual install
+
 1. Download the installer for your Mac, open it, and drag Wu into your Applications folder.
     - [**Apple Silicon**](https://github.com/dstrml/wu/releases/latest/download/Wu-aarch64.dmg) (M1 and later)
     - [**Intel**](https://github.com/dstrml/wu/releases/latest/download/Wu-x86_64.dmg)

@@ -164,3 +164,30 @@ jobs:
         with:
           body_path: release-body.md
           files: artifacts/**
+
+  update_homebrew:
+    needs: release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Bump the cask in dstrml/homebrew-wu
+        env:
+          # A token with contents:write on dstrml/homebrew-wu.
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not set; skipping the cask bump."
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          base="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}"
+          arm=$(curl -fsSL "$base/Wu-aarch64.dmg" | sha256sum | cut -d' ' -f1)
+          intel=$(curl -fsSL "$base/Wu-x86_64.dmg" | sha256sum | cut -d' ' -f1)
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/dstrml/homebrew-wu.git" tap
+          cd tap
+          sed -i -E "s/^  version \".*\"/  version \"${version}\"/" Casks/wu.rb
+          sed -i -E "s/(sha256 arm: +)\"[0-9a-f]+\"/\1\"${arm}\"/; s/(intel: +)\"[0-9a-f]+\"/\1\"${intel}\"/" Casks/wu.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "wu ${version}"
+          git push
