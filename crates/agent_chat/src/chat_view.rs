@@ -176,6 +176,7 @@ pub struct ChatView {
     expanded_users: HashSet<usize>,
     expanded_questions: HashSet<String>,
     user_markdown: HashMap<usize, Entity<Markdown>>,
+    parse_watchers: HashMap<gpui::EntityId, Subscription>,
     selected_options: HashMap<String, Vec<String>>,
     question_pages: HashMap<String, usize>,
     answer_editors: HashMap<String, (Entity<Editor>, Subscription)>,
@@ -366,6 +367,7 @@ impl ChatView {
             expanded_users: HashSet::default(),
             expanded_questions: HashSet::default(),
             user_markdown: HashMap::default(),
+            parse_watchers: HashMap::default(),
             selected_options: HashMap::default(),
             question_pages: HashMap::default(),
             answer_editors: HashMap::default(),
@@ -1429,6 +1431,40 @@ impl ChatView {
         }
     }
 
+    // The list keeps the height a saved message had before it was parsed, so scrolling up into it would jump.
+    fn remeasure_when_parsed(&mut self, entry: usize, cx: &mut Context<Self>) {
+        let Some(markdown) = self.entries(cx).get(entry).and_then(entry_markdown) else {
+            return;
+        };
+        if !markdown.read(cx).is_parse_deferred()
+            || self.parse_watchers.contains_key(&markdown.entity_id())
+        {
+            return;
+        }
+        let markdown = markdown.clone();
+        let subscription = cx.observe(&markdown, move |this, markdown, cx| {
+            if markdown.read(cx).is_parsing() {
+                return;
+            }
+            this.parse_watchers.remove(&markdown.entity_id());
+            let still_shown = this
+                .entries(cx)
+                .get(entry)
+                .and_then(entry_markdown)
+                .is_some_and(|current| *current == markdown);
+            // The scroll-top row is redrawn every frame, and remeasuring it would leave a stale scroll anchor.
+            if let Some(row) = this
+                .transcript
+                .row_for_entry(entry)
+                .filter(|&row| still_shown && row != this.list.logical_scroll_top().item_ix)
+            {
+                this.list.remeasure_items(row..row + 1);
+            }
+        });
+        self.parse_watchers
+            .insert(markdown.entity_id(), subscription);
+    }
+
     fn sync_transcript(&mut self, cx: &mut Context<Self>) {
         self.sync_turns(cx);
         self.scan_new_entries(cx);
@@ -1547,11 +1583,15 @@ impl ChatView {
             }
             RowKind::Worked => self.render_worked_header(row.turn, &turn, cx),
             RowKind::ToolGroup { start, end } => {
+                for entry in start..end {
+                    self.remeasure_when_parsed(entry, cx);
+                }
                 let last_entry = self.entries(cx).len().saturating_sub(1);
                 let is_live = self.is_working(cx) && (start..end).contains(&last_entry);
                 self.render_tool_group(start..end, is_live, window, cx)
             }
             RowKind::Message(index) => {
+                self.remeasure_when_parsed(index, cx);
                 let style = self.message_style_for_frame(window, cx);
                 self.render_reply(index, style, cx)
             }
@@ -3871,6 +3911,13 @@ impl Transcript {
     }
 }
 
+fn entry_markdown(entry: &Entry) -> Option<&Entity<Markdown>> {
+    match entry {
+        Entry::Assistant { markdown, .. } | Entry::Thinking(markdown) => Some(markdown),
+        _ => None,
+    }
+}
+
 fn column(content: impl IntoElement, gutter: f32) -> impl IntoElement {
     h_flex()
         .w_full()
@@ -4551,6 +4598,102 @@ mod tests {
         );
         assert_eq!(shown.transcript.turns.len(), 1);
         assert_eq!(shown.transcript.turns[0].user, None);
+    }
+
+    #[gpui::test]
+    async fn scrolling_up_into_a_saved_message_does_not_jump(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+            editor::init(cx);
+        });
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let store = new_store(directory.path(), cx);
+        store.update(cx, |store, _| store.skip_plan_usage());
+        let session = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
+        });
+        crate::session::tests::feed_user(&session, "a long task", cx);
+        let paragraphs = vec!["A paragraph about this step."; 30].join("\n\n");
+        for step in 0..12 {
+            crate::session::tests::feed_events(
+                &session,
+                vec![
+                    text(&format!("Step {step}.\n\n{paragraphs}")),
+                    tool_call(&format!("tool-{step}"), "Bash"),
+                ],
+                cx,
+            );
+        }
+        session.update(cx, |session, cx| {
+            session.update_settings(
+                |settings| settings.permission = agent_harness::PermissionMode::FullAccess,
+                cx,
+            )
+        });
+        let id = session.read_with(cx, |session, _| session.metadata().id.clone());
+        cx.executor().advance_clock(Duration::from_secs(60));
+        let saved_entries = directory.path().join(format!("{id}.entries.json"));
+        run_until(cx, |_| saved_entries.exists());
+        let reopened_store = new_store(directory.path(), cx);
+        cx.run_until_parked();
+        let reopened = reopened_store
+            .update(cx, |store, cx| store.open_session(&id, cx))
+            .await
+            .expect("chat reopens");
+
+        let project = project::Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let (chat, cx) = cx.add_window_view(|window, cx| {
+            ChatView::new(
+                reopened.clone(),
+                store.clone(),
+                project,
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+        };
+        draw(cx);
+        let tool_row = chat.read_with(cx, |chat, _| {
+            let rows = &chat.transcript.rows;
+            (1..rows.len())
+                .rev()
+                .filter(|&ix| {
+                    matches!(rows[ix].kind, RowKind::ToolGroup { .. })
+                        && matches!(rows[ix - 1].kind, RowKind::Message(_))
+                })
+                .nth(3)
+                .expect("a tool row below a reply")
+        });
+        chat.update(cx, |chat, cx| {
+            chat.list.scroll_to(ListOffset {
+                item_ix: tool_row,
+                offset_in_item: px(0.),
+            });
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        let tool_row_top = |cx: &mut VisualTestContext| {
+            chat.read_with(cx, |chat, _| {
+                chat.list
+                    .bounds_for_item(tool_row)
+                    .expect("tool row is on screen")
+                    .top()
+            })
+        };
+        let before = tool_row_top(cx);
+        chat.update(cx, |chat, cx| {
+            chat.list.scroll_by(px(-30.));
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(tool_row_top(cx) - before, px(30.));
     }
 
     #[gpui::test]
