@@ -10,6 +10,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Fix Node.js language servers failing in projects with old node versions pinned.
 - Fix config files opening as JSON instead of JSONC.
 - List Wu under Windows Settings > Apps > Default apps.
+- Fix agent chats jumping when scrolling through a chat.
 
 ## 1.5.0 - 2026-11-22
 

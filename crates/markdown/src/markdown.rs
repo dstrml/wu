@@ -712,6 +712,10 @@ impl Markdown {
         self.pending_parse.is_some() || self.parse_deferred
     }
 
+    pub fn is_parse_deferred(&self) -> bool {
+        self.parse_deferred
+    }
+
     pub fn scroll_to_heading_when_parsed(&mut self, slug: SharedString, cx: &mut Context<Self>) {
         if self.pending_parse.is_some() || self.source.is_empty() {
             self.pending_heading_scroll = Some(slug);
