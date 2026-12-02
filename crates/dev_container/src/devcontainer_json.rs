@@ -475,27 +475,34 @@ impl LifecycleScript {
         command_runnder: &Arc<dyn CommandRunner>,
         working_directory: &Path,
     ) -> Result<(), DevContainerError> {
-        for (command_name, mut command) in self.script_commands() {
-            log::debug!("Running script {command_name}");
+        let runs = self.script_commands().into_iter().map(
+            |(command_name, mut command)| async move {
+                log::debug!("Running script {command_name}");
 
-            command.current_dir(working_directory);
+                command.current_dir(working_directory);
 
-            let output = command_runnder
-                .run_command(&mut command)
-                .await
-                .map_err(|e| {
-                    log::error!("Error running command {command_name}: {e}");
-                    DevContainerError::CommandFailed(command_name.clone())
-                })?;
-            if !output.status.success() {
-                let std_err = String::from_utf8_lossy(&output.stderr);
-                log::error!(
-                    "Command {command_name} produced a non-successful output. StdErr: {std_err}"
-                );
-            }
-            let std_out = String::from_utf8_lossy(&output.stdout);
-            log::debug!("Command {command_name} output:\n {std_out}");
-        }
+                let output = command_runnder
+                    .run_command(&mut command)
+                    .await
+                    .map_err(|e| {
+                        log::error!("Error running command {command_name}: {e}");
+                        DevContainerError::CommandFailed(command_name.clone())
+                    })?;
+                if !output.status.success() {
+                    let std_err = String::from_utf8_lossy(&output.stderr);
+                    log::error!(
+                        "Command {command_name} produced a non-successful output. StdErr: {std_err}"
+                    );
+                }
+                let std_out = String::from_utf8_lossy(&output.stdout);
+                log::debug!("Command {command_name} output:\n {std_out}");
+                Ok(())
+            },
+        );
+        futures::future::join_all(runs)
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(())
     }
 }
