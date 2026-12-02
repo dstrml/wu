@@ -4,6 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+## 1.6.0 - 2026-12-03
+
 - Add support for opening projects in Dev Containers.
 - Replace aws-lc with ring for https.
 - Fix Chinese and other input methods stopping on Linux X11.
