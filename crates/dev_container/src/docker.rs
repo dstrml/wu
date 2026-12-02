@@ -282,21 +282,15 @@ impl Docker {
     }
 }
 
-fn shell_script(command: &Command) -> Result<String, DevContainerError> {
-    let program = command.get_program().display().to_string();
-    let args = command.get_args().map(|arg| arg.display().to_string());
-    std::iter::once(program)
-        .chain(args)
-        .map(|word| {
-            shlex::try_quote(&word)
-                .map(|quoted| quoted.into_owned())
-                .map_err(|error| {
-                    log::error!("Cannot quote {word:?} for the container shell: {error}");
-                    DevContainerError::DevContainerScriptsFailed
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()
-        .map(|words| words.join(" "))
+pub(crate) fn shell_script(command: &Command) -> Result<String, DevContainerError> {
+    let words: Vec<String> = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|word| word.display().to_string())
+        .collect();
+    shlex::try_join(words.iter().map(String::as_str)).map_err(|error| {
+        log::error!("Cannot quote a lifecycle command for the container shell: {error}");
+        DevContainerError::DevContainerScriptsFailed
+    })
 }
 
 #[async_trait]
@@ -792,6 +786,16 @@ mod test {
         let output = futures::executor::block_on(Command::new("sh").args(["-c", &script]).output())
             .expect("sh runs");
         assert_eq!(String::from_utf8_lossy(&output.stdout), "two words|it's|");
+
+        let mut array_form = Command::new("echo");
+        array_form.args(["$HOME", "&&", "echo", "second"]);
+        let script = shell_script(&array_form).expect("script quotes");
+        let output = futures::executor::block_on(Command::new("sh").args(["-c", &script]).output())
+            .expect("sh runs");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "$HOME && echo second\n"
+        );
     }
 
     #[test]

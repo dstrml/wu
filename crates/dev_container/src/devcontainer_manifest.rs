@@ -18,12 +18,12 @@ use crate::{
     devcontainer_api::{DevContainerError, DevContainerUp},
     devcontainer_json::{
         ContainerBuild, DevContainer, DevContainerBuildType, FeatureOptions, ForwardPort,
-        MountDefinition, deserialize_devcontainer_json, deserialize_devcontainer_json_from_value,
-        deserialize_devcontainer_json_to_value,
+        LifecycleScript, MountDefinition, deserialize_devcontainer_json,
+        deserialize_devcontainer_json_from_value, deserialize_devcontainer_json_to_value,
     },
     docker::{
         Docker, DockerClient, DockerComposeConfig, DockerComposeService, DockerComposeServiceBuild,
-        DockerComposeServicePort, DockerComposeVolume, DockerInspect, DockerPs,
+        DockerComposeServicePort, DockerComposeVolume, DockerInspect, DockerPs, shell_script,
     },
     features::{DevContainerFeatureJson, FeatureManifest, parse_oci_feature_ref},
     get_oci_token,
@@ -2325,47 +2325,32 @@ RUN sed -i -E 's/((^|\s)PATH=)([^\$]*)$/\1\${PATH:-\3}/g' /etc/profile || true
 
         if new_container {
             if let Some(on_create_command) = &config.on_create_command {
-                for (command_name, command) in on_create_command.script_commands() {
-                    log::debug!("Running on create command {command_name}");
-                    self.docker_client
-                        .run_docker_exec(
-                            &devcontainer_up.container_id,
-                            &remote_folder,
-                            &devcontainer_up.remote_user,
-                            &devcontainer_up.remote_env,
-                            command,
-                        )
-                        .await?;
-                }
+                self.run_remote_lifecycle_step(
+                    "on create",
+                    on_create_command,
+                    devcontainer_up,
+                    &remote_folder,
+                )
+                .await?;
             }
             if let Some(update_content_command) = &config.update_content_command {
-                for (command_name, command) in update_content_command.script_commands() {
-                    log::debug!("Running update content command {command_name}");
-                    self.docker_client
-                        .run_docker_exec(
-                            &devcontainer_up.container_id,
-                            &remote_folder,
-                            &devcontainer_up.remote_user,
-                            &devcontainer_up.remote_env,
-                            command,
-                        )
-                        .await?;
-                }
+                self.run_remote_lifecycle_step(
+                    "update content",
+                    update_content_command,
+                    devcontainer_up,
+                    &remote_folder,
+                )
+                .await?;
             }
 
             if let Some(post_create_command) = &config.post_create_command {
-                for (command_name, command) in post_create_command.script_commands() {
-                    log::debug!("Running post create command {command_name}");
-                    self.docker_client
-                        .run_docker_exec(
-                            &devcontainer_up.container_id,
-                            &remote_folder,
-                            &devcontainer_up.remote_user,
-                            &devcontainer_up.remote_env,
-                            command,
-                        )
-                        .await?;
-                }
+                self.run_remote_lifecycle_step(
+                    "post create",
+                    post_create_command,
+                    devcontainer_up,
+                    &remote_folder,
+                )
+                .await?;
             }
         }
         if let Some(post_start_command) = &config.post_start_command {
@@ -2375,20 +2360,9 @@ RUN sed -i -E 's/((^|\s)PATH=)([^\$]*)$/\1\${PATH:-\3}/g' /etc/profile || true
                     for command_name in script_commands.keys() {
                         log::debug!("Running post start command {command_name}");
                     }
-                    let script = post_start_marker_script(started_at, script_commands);
-                    self.docker_client
-                        .run_docker_exec(
-                            &devcontainer_up.container_id,
-                            &remote_folder,
-                            &devcontainer_up.remote_user,
-                            &devcontainer_up.remote_env,
-                            Command::new(script),
-                        )
-                        .await?;
-                }
-            } else if container_started {
-                for (command_name, command) in script_commands {
-                    log::debug!("Running post start command {command_name}");
+                    let script = post_start_marker_script(started_at, script_commands)?;
+                    let mut command = Command::new("/bin/sh");
+                    command.args(["-c", &script]);
                     self.docker_client
                         .run_docker_exec(
                             &devcontainer_up.container_id,
@@ -2399,23 +2373,53 @@ RUN sed -i -E 's/((^|\s)PATH=)([^\$]*)$/\1\${PATH:-\3}/g' /etc/profile || true
                         )
                         .await?;
                 }
+            } else if container_started {
+                self.run_remote_lifecycle_step(
+                    "post start",
+                    post_start_command,
+                    devcontainer_up,
+                    &remote_folder,
+                )
+                .await?;
             }
         }
         if let Some(post_attach_command) = &config.post_attach_command {
-            for (command_name, command) in post_attach_command.script_commands() {
-                log::debug!("Running post attach command {command_name}");
-                self.docker_client
-                    .run_docker_exec(
-                        &devcontainer_up.container_id,
-                        &remote_folder,
-                        &devcontainer_up.remote_user,
-                        &devcontainer_up.remote_env,
-                        command,
-                    )
-                    .await?;
-            }
+            self.run_remote_lifecycle_step(
+                "post attach",
+                post_attach_command,
+                devcontainer_up,
+                &remote_folder,
+            )
+            .await?;
         }
 
+        Ok(())
+    }
+
+    async fn run_remote_lifecycle_step(
+        &self,
+        step: &str,
+        lifecycle_script: &LifecycleScript,
+        devcontainer_up: &DevContainerUp,
+        remote_folder: &str,
+    ) -> Result<(), DevContainerError> {
+        let runs = lifecycle_script
+            .script_commands()
+            .into_iter()
+            .map(|(command_name, command)| {
+                log::debug!("Running {step} command {command_name}");
+                self.docker_client.run_docker_exec(
+                    &devcontainer_up.container_id,
+                    remote_folder,
+                    &devcontainer_up.remote_user,
+                    &devcontainer_up.remote_env,
+                    command,
+                )
+            });
+        futures::future::join_all(runs)
+            .await
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(())
     }
 
@@ -3334,13 +3338,10 @@ fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn command_to_shell_string(command: &Command) -> String {
-    let mut command_parts = vec![command.get_program().display().to_string()];
-    command_parts.extend(command.get_args().map(|arg| arg.display().to_string()));
-    command_parts.join(" ")
-}
-
-fn post_start_marker_script(started_at: &str, script_commands: HashMap<String, Command>) -> String {
+fn post_start_marker_script(
+    started_at: &str,
+    script_commands: HashMap<String, Command>,
+) -> Result<String, DevContainerError> {
     let started_at = shell_single_quote(started_at);
     let mut script = format!(
         r#"user_id="$(id -u)"
@@ -3364,17 +3365,31 @@ if mkdir -p "$marker_directory"; then
 fi
 "#,
     );
-    for command in script_commands.into_values() {
-        script.push_str(&command_to_shell_string(&command));
+    let commands = script_commands
+        .values()
+        .map(shell_script)
+        .collect::<Result<Vec<_>, _>>()?;
+    if let [command] = commands.as_slice() {
+        script.push_str(command);
         script.push_str("\ncommand_status=$?\n");
-        script.push_str("[ \"$command_status\" -eq 0 ] || exit \"$command_status\"\n");
+    } else {
+        for (index, command) in commands.iter().enumerate() {
+            script.push_str(&format!("{command} &\ncommand_pid_{index}=$!\n"));
+        }
+        script.push_str("command_status=0\n");
+        for index in 0..commands.len() {
+            script.push_str(&format!(
+                "wait \"$command_pid_{index}\" || command_status=$?\n"
+            ));
+        }
     }
+    script.push_str("[ \"$command_status\" -eq 0 ] || exit \"$command_status\"\n");
     script.push_str(
         r#"if [ "$marker_available" = "true" ]; then
   printf '%s' "$started_at" > "$marker" || exit $?
 fi"#,
     );
-    script
+    Ok(script)
 }
 
 fn build_devcontainer_metadata_entry(
@@ -4061,15 +4076,22 @@ mod test {
             .lock()
             .unwrap();
         assert_eq!(docker_exec_commands.len(), 2);
-        let post_start_script = docker_exec_commands[0]
-            ._inner_command
-            .get_program()
+        let post_start = &docker_exec_commands[0]._inner_command;
+        assert_eq!(post_start.get_program(), "/bin/sh");
+        let post_start_args: Vec<_> = post_start.get_args().collect();
+        assert_eq!(
+            post_start_args.first().copied(),
+            Some(std::ffi::OsStr::new("-c"))
+        );
+        let post_start_script = post_start_args
+            .get(1)
+            .expect("marker script")
             .to_string_lossy();
         assert!(post_start_script.contains("marker_directory=\"$home_directory/.devcontainer\""));
         assert!(post_start_script.contains("marker=\"$marker_directory/.postStartCommandMarker\""));
         assert!(!post_start_script.contains("/tmp/zed-devcontainer"));
         assert!(post_start_script.contains(
-            "echo post-start\ncommand_status=$?\n[ \"$command_status\" -eq 0 ] || exit \"$command_status\""
+            "/bin/sh -c 'echo post-start'\ncommand_status=$?\n[ \"$command_status\" -eq 0 ] || exit \"$command_status\""
         ));
         assert!(
             post_start_script.find("echo post-start").unwrap()
@@ -4097,7 +4119,8 @@ mod test {
         let script = super::post_start_marker_script(
             "2026-06-23T10:00:00Z",
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("script quotes");
 
         let output = run_shell_script(&script, Path::new("/dev/null"));
 
@@ -4117,12 +4140,13 @@ mod test {
         let marker = home_directory
             .join(".devcontainer")
             .join(".postStartCommandMarker");
-        let mut command = Command::new("true");
-        command.arg("&");
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "true &"]);
         let script = super::post_start_marker_script(
             started_at,
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("script quotes");
 
         let output = run_shell_script(&script, &home_directory);
 
@@ -4152,7 +4176,8 @@ mod test {
         let script = super::post_start_marker_script(
             started_at,
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("script quotes");
 
         let output = run_shell_script(&script, &home_directory);
         assert!(
@@ -4190,7 +4215,8 @@ mod test {
         let script = super::post_start_marker_script(
             "2026-06-23T10:00:00Z",
             HashMap::from([("default".to_string(), command)]),
-        );
+        )
+        .expect("script quotes");
 
         let output = run_shell_script(&script, &home_directory);
 
@@ -4211,7 +4237,8 @@ mod test {
         let script = super::post_start_marker_script(
             "2026-06-23T10:00:00Z",
             HashMap::from([("default".to_string(), Command::new("false"))]),
-        );
+        )
+        .expect("script quotes");
 
         let output = run_shell_script(&script, &home_directory);
 
@@ -4219,6 +4246,107 @@ mod test {
         assert!(!marker.exists());
 
         std_fs::remove_dir_all(home_directory).expect("temporary home should be removed");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn waits_for_partner(directory: &Path, own: &str, partner: &str) -> String {
+        let directory = directory.display();
+        format!(
+            "touch '{directory}/{own}'; for attempt in $(seq 1 50); do \
+             [ -e '{directory}/{partner}' ] && touch '{directory}/{own}-done' && exit 0; \
+             sleep 0.1; done; exit 1"
+        )
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn shell_command(script: String) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &script]);
+        command
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn post_start_marker_script_runs_object_commands_in_parallel() {
+        let home_directory = temporary_home_directory("post-start-parallel");
+        let marker = home_directory
+            .join(".devcontainer")
+            .join(".postStartCommandMarker");
+        let script = super::post_start_marker_script(
+            "2026-06-23T10:00:00Z",
+            HashMap::from([
+                (
+                    "first".to_string(),
+                    shell_command(waits_for_partner(&home_directory, "a", "b")),
+                ),
+                (
+                    "second".to_string(),
+                    shell_command(waits_for_partner(&home_directory, "b", "a")),
+                ),
+            ]),
+        )
+        .expect("script quotes");
+
+        let output = run_shell_script(&script, &home_directory);
+
+        assert!(
+            output.status.success(),
+            "both commands should run at once: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            marker.exists(),
+            "marker should be written after both succeed"
+        );
+        std_fs::remove_dir_all(home_directory).expect("temporary home should be removed");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn post_start_marker_script_fails_when_one_parallel_command_fails() {
+        let home_directory = temporary_home_directory("post-start-parallel-failure");
+        let marker = home_directory
+            .join(".devcontainer")
+            .join(".postStartCommandMarker");
+        let survivor = home_directory.join("survivor-ran");
+        let mut succeeds = Command::new("touch");
+        succeeds.arg(&survivor);
+        let script = super::post_start_marker_script(
+            "2026-06-23T10:00:00Z",
+            HashMap::from([
+                ("fails".to_string(), Command::new("false")),
+                ("succeeds".to_string(), succeeds),
+            ]),
+        )
+        .expect("script quotes");
+
+        let output = run_shell_script(&script, &home_directory);
+
+        assert!(!output.status.success());
+        assert!(survivor.exists(), "the other command should still run");
+        assert!(
+            !marker.exists(),
+            "marker must not be written after a failure"
+        );
+        std_fs::remove_dir_all(home_directory).expect("temporary home should be removed");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn host_lifecycle_object_commands_run_in_parallel() {
+        let directory = temporary_home_directory("initialize-parallel");
+        let json = serde_json::json!({
+            "first": waits_for_partner(&directory, "a", "b"),
+            "second": waits_for_partner(&directory, "b", "a"),
+        });
+        let script: crate::devcontainer_json::LifecycleScript =
+            serde_json_lenient::from_str(&json.to_string()).expect("object form parses");
+        let runner: Arc<dyn CommandRunner> = Arc::new(crate::command_json::DefaultCommandRunner);
+
+        gpui::block_on(script.run(&runner, &directory)).expect("commands run");
+
+        assert!(directory.join("a-done").exists() && directory.join("b-done").exists());
+        std_fs::remove_dir_all(directory).expect("temporary directory should be removed");
     }
 
     #[cfg(not(target_os = "windows"))]
