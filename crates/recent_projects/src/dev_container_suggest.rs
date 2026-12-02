@@ -209,9 +209,7 @@ pub fn open_dev_container_from_cli(
                 .worktrees(cx)
                 .any(|worktree| !find_configs_in_snapshot(worktree.read(cx)).is_empty());
             if has_configs {
-                cx.on_next_frame(window, move |_workspace, window, cx| {
-                    window.dispatch_action(Box::new(wu_actions::OpenDevContainer), cx);
-                });
+                cx.on_next_frame(window, crate::open_dev_container);
             } else {
                 log::warn!("--dev-container: no devcontainer configuration found in project");
             }

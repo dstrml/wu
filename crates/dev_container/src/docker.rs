@@ -282,6 +282,23 @@ impl Docker {
     }
 }
 
+fn shell_script(command: &Command) -> Result<String, DevContainerError> {
+    let program = command.get_program().display().to_string();
+    let args = command.get_args().map(|arg| arg.display().to_string());
+    std::iter::once(program)
+        .chain(args)
+        .map(|word| {
+            shlex::try_quote(&word)
+                .map(|quoted| quoted.into_owned())
+                .map_err(|error| {
+                    log::error!("Cannot quote {word:?} for the container shell: {error}");
+                    DevContainerError::DevContainerScriptsFailed
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(|words| words.join(" "))
+}
+
 #[async_trait]
 impl DockerClient for Docker {
     async fn inspect(&self, id: &String) -> Result<DockerInspect, DevContainerError> {
@@ -375,15 +392,7 @@ impl DockerClient for Docker {
         command.arg(container_id);
 
         command.arg("sh");
-
-        let mut inner_program_script: Vec<String> =
-            vec![inner_command.get_program().display().to_string()];
-        let mut args: Vec<String> = inner_command
-            .get_args()
-            .map(|arg| arg.display().to_string())
-            .collect();
-        inner_program_script.append(&mut args);
-        command.args(&["-c", &inner_program_script.join(" ")]);
+        command.args(&["-c", &shell_script(&inner_command)?]);
 
         let output = command.output().await.map_err(|e| {
             log::error!("Error running command {e} in container exec");
@@ -767,11 +776,23 @@ mod test {
         docker::{
             Docker, DockerClient, DockerComposeConfig, DockerComposeService,
             DockerComposeServicePort, DockerComposeVolume, DockerInspect, DockerPs,
-            parse_find_process_output,
+            parse_find_process_output, shell_script,
         },
     };
     #[cfg(not(target_os = "windows"))]
     use util::command::Command;
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn lifecycle_scripts_keep_their_words_together_in_the_container_shell() {
+        let mut lifecycle = Command::new("/bin/sh");
+        lifecycle.args(["-c", "printf '%s|' \"two words\" \"it's\""]);
+        let script = shell_script(&lifecycle).expect("script quotes");
+
+        let output = futures::executor::block_on(Command::new("sh").args(["-c", &script]).output())
+            .expect("sh runs");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "two words|it's|");
+    }
 
     #[test]
     fn use_buildkit_setting_overrides_buildx_detection() {

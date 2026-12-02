@@ -144,9 +144,6 @@ pub(crate) async fn read_default_devcontainer_configuration(
         })
 }
 
-/// Finds all available devcontainer configurations in the project.
-///
-/// See [`find_configs_in_snapshot`] for the locations that are scanned.
 pub fn dev_container_worktree(workspace: &Workspace, cx: &gpui::App) -> Option<Entity<Worktree>> {
     let project = workspace.project().read(cx);
     let is_visible_folder = |tree: &Entity<Worktree>| {
@@ -164,6 +161,9 @@ pub fn dev_container_worktree(workspace: &Workspace, cx: &gpui::App) -> Option<E
         })
 }
 
+/// Finds all available devcontainer configurations in the project.
+///
+/// See [`find_configs_in_snapshot`] for the locations that are scanned.
 pub fn find_devcontainer_configs(workspace: &Workspace, cx: &gpui::App) -> Vec<DevContainerConfig> {
     let Some(worktree) = dev_container_worktree(workspace, cx) else {
         log::debug!("find_devcontainer_configs: No worktree found");
