@@ -978,6 +978,8 @@
       "ctrl-w": ["terminal::SendKeystroke", "ctrl-w"],
       "ctrl-q": ["terminal::SendKeystroke", "ctrl-q"],
       "ctrl-r": ["terminal::SendKeystroke", "ctrl-r"],
+      "ctrl-s": ["terminal::SendKeystroke", "ctrl-s"],
+      "ctrl-t": ["terminal::SendKeystroke", "ctrl-t"],
       "ctrl-backspace": ["terminal::SendKeystroke", "ctrl-w"],
       "ctrl-shift-a": "editor::SelectAll",
       "ctrl-shift-f": "buffer_search::Deploy",
