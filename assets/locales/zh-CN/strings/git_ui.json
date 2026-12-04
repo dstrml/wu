@@ -237,6 +237,7 @@
   "Restore Hunk": "还原差异块",
   "Restore Selected Hunks": "还原所选差异块",
   "Restore Tracked Files": "还原已跟踪的文件",
+  "Restore selected hunk": "还原所选差异块",
   "Run `git fetch --unshallow` to download the full history": "运行 `git fetch --unshallow` 以下载完整历史记录",
   "Run `git fetch --unshallow` to download the full history, then show this commit's changes.": "运行 `git fetch --unshallow` 下载完整历史记录，然后显示此提交的更改。",
   "Search commits…": "搜索提交…",

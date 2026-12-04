@@ -5056,7 +5056,7 @@ impl ProjectGroupKey {
             }
         }
         if names.is_empty() {
-            "Empty Workspace".into()
+            t!("Empty Workspace")
         } else {
             names.join(", ").into()
         }

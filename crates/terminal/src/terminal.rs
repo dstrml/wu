@@ -8,6 +8,7 @@ pub mod terminal_settings;
 use anyhow::Context as _;
 use anyhow::{Result, bail};
 use futures_lite::future::yield_now;
+use i18n::t;
 use log::trace;
 
 use futures::{
@@ -3285,7 +3286,7 @@ fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, Str
         .full_label
         .replace("\r\n", "\r")
         .replace('\n', "\r");
-    let task_label = |suffix: &str| format!("{TASK_DELIMITER}Task `{escaped_full_label}` {suffix}");
+    let label = &escaped_full_label;
     let (success, task_line) = match exit_status {
         Some(status) => {
             let code = status.code();
@@ -3295,26 +3296,41 @@ fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, Str
             let signal: Option<i32> = None;
 
             match (code, signal) {
-                (Some(0), _) => (true, task_label("finished successfully")),
+                (Some(0), _) => (
+                    true,
+                    t!("Task `{label}` finished successfully", label = label),
+                ),
                 (Some(code), _) => (
                     false,
-                    task_label(&format!("finished with exit code: {code}")),
+                    t!(
+                        "Task `{label}` finished with exit code: {code}",
+                        label = label,
+                        code = code
+                    ),
                 ),
                 (None, Some(signal)) => (
                     false,
-                    task_label(&format!("terminated by signal: {signal}")),
+                    t!(
+                        "Task `{label}` terminated by signal: {signal}",
+                        label = label,
+                        signal = signal
+                    ),
                 ),
-                (None, None) => (false, task_label("finished")),
+                (None, None) => (false, t!("Task `{label}` finished", label = label)),
             }
         }
-        None => (false, task_label("finished")),
+        None => (false, t!("Task `{label}` finished", label = label)),
     };
+    let task_line = format!("{TASK_DELIMITER}{task_line}");
     let escaped_command_label = task
         .spawned_task
         .command_label
         .replace("\r\n", "\r")
         .replace('\n', "\r");
-    let command_line = format!("{TASK_DELIMITER}Command: {escaped_command_label}");
+    let command_line = format!(
+        "{TASK_DELIMITER}{}",
+        t!("Command: {command}", command = escaped_command_label)
+    );
     (success, task_line, command_line)
 }
 

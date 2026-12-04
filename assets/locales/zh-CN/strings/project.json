@@ -2,6 +2,7 @@
   "Code Lens": "CodeLens",
   "Document color": "文档颜色",
   "Document links": "文档链接",
+  "Empty Workspace": "空工作区",
   "Expand macro": "展开宏",
   "Failed to load direnv environment": "无法加载 direnv 环境",
   "Failed to load environment variables": "无法加载环境变量",
