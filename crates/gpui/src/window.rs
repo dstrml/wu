@@ -5421,7 +5421,9 @@ impl Window {
         let old_modality = self.last_input_modality;
         self.last_input_modality = match &event {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
-            PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
+            PlatformInput::MouseMove(_)
+            | PlatformInput::MouseDown(_)
+            | PlatformInput::FileDrop(_) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
@@ -7848,6 +7850,17 @@ mod tests {
         }
     }
 
+    struct FileDropTarget(Rc<Cell<usize>>);
+
+    impl Render for FileDropTarget {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().on_drop({
+                let drop_count = self.0.clone();
+                move |_: &ExternalPaths, _, _| drop_count.set(drop_count.get() + 1)
+            })
+        }
+    }
+
     impl Render for FileDragView {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div()
@@ -8382,6 +8395,43 @@ mod tests {
         dispatch_touch(window, cx, TouchId(1), TouchPhase::Moved, 2.);
 
         assert_eq!(phases.borrow().as_slice(), [TouchPhase::Started]);
+    }
+
+    #[gpui::test]
+    fn file_dropped_after_typing_reaches_the_drop_target(cx: &mut TestAppContext) {
+        let drop_count = Rc::new(Cell::new(0));
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let drop_count = drop_count.clone();
+                move |_, _| FileDropTarget(drop_count)
+            })
+            .into();
+        let position = point(px(10.), px(10.));
+        let update_result = cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("a").expect("valid keystroke"),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(
+                FileDropEvent::Entered {
+                    position,
+                    paths: ExternalPaths([PathBuf::from("/tmp/dropped.png")].into_iter().collect()),
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(FileDropEvent::Submit { position }.to_platform_input(), cx);
+        });
+        assert!(
+            update_result.is_ok(),
+            "failed to drop the file: {update_result:?}"
+        );
+        assert_eq!(drop_count.get(), 1);
     }
 
     #[gpui::test]

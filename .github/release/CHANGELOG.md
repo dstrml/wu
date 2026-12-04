@@ -5,6 +5,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 ## Unreleased
 
 - Notify users on Wu <1.1.17 to manually reinstall.
+- Fix files dragged in from another app being ignored.
 
 ## 1.6.0 - 2026-12-03
 
