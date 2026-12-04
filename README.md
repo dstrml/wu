@@ -28,6 +28,12 @@ On macOS and Linux, run:
 curl -fsSL https://wu.dstrml.org/install.sh | sh
 ```
 
+Or with [Homebrew](https://brew.sh) on macOS:
+
+```sh
+brew install dstrml/wu/wu
+```
+
 For Windows, download the [installer](https://github.com/dstrml/wu/releases/latest/download/Wu-x86_64.exe).
 
 <details>
