@@ -350,7 +350,10 @@ impl DockerExecConnection {
         delegate: &Arc<dyn RemoteClientDelegate>,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        delegate.set_status(Some("Extracting remote development server"), cx);
+        delegate.set_status(
+            Some(i18n::t!("Extracting remote development server").as_str()),
+            cx,
+        );
         let server_mode = 0o755;
 
         let shell_kind = ShellKind::Posix;
@@ -409,7 +412,10 @@ impl DockerExecConnection {
         let size = src_stat.len();
 
         let t0 = Instant::now();
-        delegate.set_status(Some("Uploading remote development server"), cx);
+        delegate.set_status(
+            Some(i18n::t!("Uploading remote development server").as_str()),
+            cx,
+        );
         log::info!(
             "uploading remote development server to {:?} ({}kb)",
             tmp_path_gz,
@@ -571,7 +577,10 @@ impl DockerExecConnection {
             .await?;
         }
 
-        delegate.set_status(Some("Downloading remote development server on host"), cx);
+        delegate.set_status(
+            Some(i18n::t!("Downloading remote development server on host").as_str()),
+            cx,
+        );
 
         match self
             .run_docker_exec(
@@ -664,7 +673,7 @@ impl RemoteConnection for DockerExecConnection {
             };
         }
 
-        delegate.set_status(Some("Starting proxy"), cx);
+        delegate.set_status(Some(i18n::t!("Starting proxy").as_str()), cx);
 
         let Some(remote_binary_relpath) = self.remote_binary_relpath.clone() else {
             return Task::ready(Err(anyhow!("Remote binary path not set")));

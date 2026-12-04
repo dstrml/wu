@@ -8944,6 +8944,7 @@ version = "0.1.0"
 dependencies = [
  "editor",
  "gpui",
+ "i18n",
  "language",
  "multi_buffer",
  "picker",
@@ -12095,6 +12096,7 @@ dependencies = [
  "futures",
  "futures-lite 1.13.0",
  "gpui",
+ "i18n",
  "itertools 0.14.0",
  "libc",
  "log",

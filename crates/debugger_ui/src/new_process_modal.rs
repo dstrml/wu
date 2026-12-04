@@ -1090,7 +1090,7 @@ impl DebugDelegate {
                 Some(abs_path.to_string_lossy().into_owned())
             }
             Some(TaskSourceKind::Lsp { language_name, .. }) => {
-                Some(format!("LSP: {language_name}"))
+                Some(t!("LSP: {name}", name = language_name).to_string())
             }
             Some(TaskSourceKind::Language { name }) => {
                 Some(t!("Language: {name}", name = name).to_string())

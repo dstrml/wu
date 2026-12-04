@@ -16,6 +16,7 @@ doctest = false
 
 editor.workspace = true
 gpui.workspace = true
+i18n.workspace = true
 language.workspace = true
 multi_buffer.workspace = true
 picker.workspace = true

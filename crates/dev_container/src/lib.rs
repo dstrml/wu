@@ -1545,7 +1545,7 @@ fn dispatch_apply_templates(
                     this.accept_message(
                         DevContainerMessage::FailedToWriteTemplate(
                             DevContainerError::DevContainerTemplateApplyFailed(
-                                "the project folder was closed".to_string(),
+                                t!("the project folder was closed").to_string(),
                             ),
                         ),
                         window,

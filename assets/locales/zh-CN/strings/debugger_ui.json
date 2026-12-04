@@ -56,6 +56,7 @@
   "Go To Memory": "转到内存",
   "Go To Selected Address": "转到所选地址",
   "Go to Memory Address / Expression": "转到内存地址 / 表达式",
+  "LSP: {name}": "LSP：{name}",
   "Language: {name}": "语言：{name}",
   "Launch": "启动",
   "Launch Custom": "自定义启动",

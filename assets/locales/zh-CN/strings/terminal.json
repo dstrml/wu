@@ -1,0 +1,7 @@
+{
+  "Command: {command}": "命令：{command}",
+  "Task `{label}` finished": "任务 `{label}` 已结束",
+  "Task `{label}` finished successfully": "任务 `{label}` 已成功完成",
+  "Task `{label}` finished with exit code: {code}": "任务 `{label}` 已结束，退出码：{code}",
+  "Task `{label}` terminated by signal: {signal}": "任务 `{label}` 被信号终止：{signal}"
+}
