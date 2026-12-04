@@ -14,3 +14,4 @@ Other=Other:
 SourceFile=%1 Source File
 OpenWithContextMenu=Open w&ith %1
 AppDescription=The fast, native code editor and agent workspace.
+UpdateNeedsReinstall=Wu cannot update this copy by itself.%n%nPlease download the latest Wu and install it. Your settings and projects are kept.%n%nThis is a one-time step. After it, Wu updates itself again.%n%nOpen the download page now?

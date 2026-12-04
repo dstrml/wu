@@ -174,7 +174,7 @@ function CollectFiles {
 }
 
 function BuildInstaller {
-    $issFilePath = "$innoDir\zed.iss"
+    $issFilePath = "$innoDir\wu.iss"
     switch ($channel) {
         "stable" {
             $appId = "{{9BDBDF5C-B3B7-4F80-B831-98CFF7361C8A}"

@@ -54,6 +54,11 @@ Type: filesandordirs; Name: "{app}\x64"
 Type: filesandordirs; Name: "{app}\arm64"
 
 
+[InstallDelete]
+; A staged update from an older installer would replace the app this run installs
+Type: filesandordirs; Name: "{app}\install"; Check: not IsUpdating
+Type: filesandordirs; Name: "{app}\updates"; Check: not IsUpdating
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "addcontextmenufiles"; Description: "{cm:AddContextMenuFiles,{#AppDisplayName}}"; GroupDescription: "{cm:Other}"
@@ -1557,6 +1562,53 @@ begin
   Result := SwitchHasValue('update', 'true') and WizardSilent();
 end;
 
+const
+  StaleInstallDirValue = 'StaleInstallDir';
+
+function RunsFromAppUpdatesDir(): Boolean;
+var
+  UpdatesDir: String;
+begin
+  UpdatesDir := ExpandConstant('{src}');
+  Result := (CompareText(ExtractFileName(UpdatesDir), 'updates') = 0)
+    and FileExists(ExtractFileDir(UpdatesDir) + '\{#AppExeName}.exe');
+end;
+
+function UpdateMissesRunningApp(): Boolean;
+var
+  InstallerName: String;
+begin
+  InstallerName := ExtractFileName(ExpandConstant('{srcexe}'));
+  // Wu saves this installer in its own updates folder, so it is missing from any other install folder.
+  Result := IsUpdating() and RunsFromAppUpdatesDir()
+    and not FileExists(WizardDirValue + '\updates\' + InstallerName);
+end;
+
+procedure InitializeWizard();
+var
+  ResultCode: Integer;
+begin
+  if not UpdateMissesRunningApp() then
+    exit;
+  RegWriteStringValue(HKCU, 'Software\{#RegValueName}', StaleInstallDirValue, ExtractFileDir(ExpandConstant('{src}')));
+  if MsgBox(CustomMessage('UpdateNeedsReinstall'), mbInformation, MB_YESNO) = IDYES then
+    ShellExec('open', 'https://github.com/dstrml/wu/releases/latest', '', '', SW_SHOWNORMAL, ewNoWait, ResultCode);
+  Abort;
+end;
+
+procedure RemoveStaleInstall();
+var
+  StaleDir: String;
+begin
+  if not RegQueryStringValue(HKCU, 'Software\{#RegValueName}', StaleInstallDirValue, StaleDir) or (StaleDir = '') then
+    exit;
+  DeleteFile(StaleDir + '\{#AppExeName}.exe');
+  DeleteFile(StaleDir + '\bin\{#AppExeName}.exe');
+  DeleteFile(StaleDir + '\bin\wu');
+  if not FileExists(StaleDir + '\{#AppExeName}.exe') then
+    RegDeleteValue(HKCU, 'Software\{#RegValueName}', StaleInstallDirValue);
+end;
+
 procedure RemoveOldUninstallEntry();
 var
   Key, Publisher, OldUninstaller: String;
@@ -1587,6 +1639,9 @@ begin
     ShellExec('', 'powershell.exe', '-Command ' + AddQuotes('Remove-AppxPackage -Package ''{#AppxFullName}'''), '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
     RegDeleteKeyIncludingSubkeys(HKCU, 'Software\Classes\{#RegValueName}ContextMenu');
   end;
+  // Before any file is copied, so a note that points at this install's own folder does no harm.
+  if (CurStep = ssInstall) and not IsUpdating() then
+    RemoveStaleInstall();
   if CurStep = ssPostInstall then
   begin
     RemoveOldUninstallEntry();
