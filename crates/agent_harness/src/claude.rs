@@ -1264,6 +1264,10 @@ async fn run_session(session: Session) {
             _ = tokio::time::sleep_until(
                 held_done.as_ref().map_or_else(tokio::time::Instant::now, |(_, d)| *d)
             ), if held_done.is_some() => {
+                // The steer started a turn that is still running and ends with its own Done.
+                if turn_resumed_after_held_done {
+                    held_done = None;
+                }
                 if !release_held_done(&mut held_done, &mut pending_steers, &mut norm, &event_tx).await {
                     break 'main;
                 }

@@ -241,6 +241,20 @@ case "$first" in
   emit '{"type":"result","subtype":"success","result":"answered-both","errors":[],"usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-sup"}'
   ;;
 
+*scenario:long-steered-turn*)
+  # A `now` steer ends the turn it interrupts and starts one that outlasts the held turn end.
+  emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":[],"cwd":"/tmp","session_id":"sess-long"}'
+  text_delta "story"
+  read -r steer || exit 1
+  emit '{"type":"result","subtype":"success","result":"story","errors":[],"usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-long"}'
+  emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":[],"cwd":"/tmp","session_id":"sess-long"}'
+  emit "$steer"
+  text_delta "working"
+  sleep 6
+  text_delta "finished"
+  emit '{"type":"result","subtype":"success","result":"finished","errors":[],"usage":{"input_tokens":1,"output_tokens":1},"session_id":"sess-long"}'
+  ;;
+
 *scenario:absorbed-steer*)
   # A steer whose replay never comes: the turn end must not be held forever.
   emit '{"type":"system","subtype":"init","model":"claude-fable-5","tools":[],"cwd":"/tmp","session_id":"sess-abs"}'
