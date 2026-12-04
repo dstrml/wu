@@ -808,6 +808,50 @@ async fn a_replay_confirms_superseded_steers_and_the_turn_ends() {
 }
 
 #[tokio::test]
+async fn a_steered_turn_that_runs_long_ends_only_once() {
+    let (controls, steer, _token) = controls("A");
+    steer
+        .send(Steer::Message(SteerMessage {
+            prompt: "change course".into(),
+            message_id: None,
+            attachments: Vec::new(),
+            skills: Vec::new(),
+            settings: None,
+        }))
+        .await
+        .expect("steer queued");
+    let stream = harness()
+        .run(request("scenario:long-steered-turn"), controls)
+        .await
+        .expect("run starts");
+    let events = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        stream
+            .map(|event| event.expect("stream event"))
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .expect("run must end");
+    let finished = events
+        .iter()
+        .position(|event| {
+            *event
+                == AgentEvent::TextDelta {
+                    text: "finished".into(),
+                }
+        })
+        .expect("the steered turn finished");
+    let dones: Vec<usize> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| matches!(event, AgentEvent::Done { .. }))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(dones.len(), 1, "{events:?}");
+    assert!(dones[0] > finished, "{events:?}");
+}
+
+#[tokio::test]
 async fn an_unreplayed_steer_releases_the_turn_end() {
     let (controls, steer, _token) = controls("A");
     steer
