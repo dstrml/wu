@@ -935,3 +935,7 @@ fn get_mount_points() -> Result<Vec<MountPoint>, Error> {
     // On platforms that don't have support yet, return an error
     Err(Error::Unknown { description: "Mount points cannot be determined on this operating system".into() })
 }
+
+fn fs_error(path: impl Into<PathBuf>, source: std::io::Error) -> Error {
+    Error::FileSystem { path: path.into(), source }
+}
