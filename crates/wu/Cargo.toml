@@ -196,7 +196,6 @@ cocoa.workspace = true
 objc.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
-etw_tracing.workspace = true
 windows.workspace = true
 gpui = { workspace = true, features = ["windows-manifest"] }
 
