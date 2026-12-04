@@ -791,17 +791,12 @@ impl ViewServerOptionsState {
     }
 }
 
-enum ContainerListState {
-    Loading,
-    Loaded,
-    Failed(SharedString),
-}
-
 struct ContainerPickerDelegate {
     selected_index: usize,
     containers: Vec<RunningContainer>,
     matching_containers: Vec<RunningContainer>,
-    list_state: ContainerListState,
+    loading: bool,
+    attaching: bool,
     parent_modal: WeakEntity<RemoteServerProjects>,
 }
 
@@ -811,7 +806,8 @@ impl ContainerPickerDelegate {
             selected_index: 0,
             containers: Vec::new(),
             matching_containers: Vec::new(),
-            list_state: ContainerListState::Loading,
+            loading: true,
+            attaching: false,
             parent_modal,
         }
     }
@@ -846,13 +842,14 @@ impl PickerDelegate for ContainerPickerDelegate {
     }
 
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
-        Some(match &self.list_state {
-            ContainerListState::Loading => t!("Loading containers…"),
-            ContainerListState::Failed(message) => message.clone(),
-            ContainerListState::Loaded if self.containers.is_empty() => {
-                t!("No running containers")
-            }
-            ContainerListState::Loaded => t!("No matches"),
+        Some(if self.attaching {
+            t!("Attaching to container…")
+        } else if self.loading {
+            t!("Loading containers…")
+        } else if self.containers.is_empty() {
+            t!("No running containers")
+        } else {
+            t!("No matches")
         })
     }
 
@@ -866,6 +863,7 @@ impl PickerDelegate for ContainerPickerDelegate {
         self.matching_containers = self
             .containers
             .iter()
+            .filter(|_| !self.attaching)
             .filter(|container| {
                 container.name.to_lowercase().contains(&query)
                     || container.image.to_lowercase().contains(&query)
@@ -886,6 +884,9 @@ impl PickerDelegate for ContainerPickerDelegate {
         let Some(container) = self.matching_containers.get(self.selected_index).cloned() else {
             return;
         };
+        self.attaching = true;
+        self.matching_containers.clear();
+        cx.notify();
         self.parent_modal
             .update(cx, |modal, cx| {
                 modal.attach_to_container(container, secondary, window, cx);
@@ -2367,24 +2368,33 @@ impl RemoteServerProjects {
 
         self.dev_container_task = Some(cx.spawn_in(window, {
             let picker = picker.downgrade();
-            async move |_, cx| {
-                let containers = list_running_containers(use_podman).await;
-                picker
-                    .update_in(cx, |picker, window, cx| {
-                        match containers {
-                            Ok(containers) => {
-                                picker.delegate.containers = containers;
-                                picker.delegate.list_state = ContainerListState::Loaded;
-                            }
-                            Err(error) => {
-                                log::error!("Failed to list running containers: {error:?}");
-                                picker.delegate.list_state =
-                                    ContainerListState::Failed(error.to_string().into());
-                            }
-                        }
-                        picker.refresh(window, cx);
+            async move |this, cx| match list_running_containers(use_podman).await {
+                Ok(containers) => {
+                    picker
+                        .update_in(cx, |picker, window, cx| {
+                            picker.delegate.containers = containers;
+                            picker.delegate.loading = false;
+                            picker.refresh(window, cx);
+                        })
+                        .ok();
+                }
+                Err(error) => {
+                    log::error!("Failed to list running containers: {error:?}");
+                    this.update_in(cx, |this, window, cx| {
+                        this.mode = Mode::default_mode(&this.ssh_config_servers, cx);
+                        this.focus_handle(cx).focus(window, cx);
+                        cx.notify();
                     })
                     .ok();
+                    cx.prompt(
+                        gpui::PromptLevel::Critical,
+                        &t!("Failed to list containers"),
+                        Some(&error.to_string()),
+                        &[PromptButton::ok(t!("OK"))],
+                    )
+                    .await
+                    .ok();
+                }
             }
         }));
 
@@ -2411,15 +2421,33 @@ impl RemoteServerProjects {
             (true, false) | (false, true) => None,
             (true, true) | (false, false) => window.window_handle().downcast::<MultiWorkspace>(),
         };
-        cx.emit(DismissEvent);
 
-        cx.spawn_in(window, async move |_, cx| {
-            let result = async {
-                let (connection, starting_directory) =
-                    attach_to_running_container(&container, use_podman)
+        self.dev_container_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let (connection, starting_directory) =
+                match attach_to_running_container(&container, use_podman).await {
+                    Ok(attached) => attached,
+                    Err(error) => {
+                        log::error!("Failed to attach to container: {error:?}");
+                        this.update_in(cx, |this, window, cx| {
+                            this.mode = Mode::default_mode(&this.ssh_config_servers, cx);
+                            this.focus_handle(cx).focus(window, cx);
+                            cx.notify();
+                        })
+                        .ok();
+                        cx.prompt(
+                            gpui::PromptLevel::Critical,
+                            &t!("Failed to attach to container"),
+                            Some(&error.to_string()),
+                            &[PromptButton::ok(t!("OK"))],
+                        )
                         .await
-                        .map_err(|error| anyhow::anyhow!("{error}"))?;
-                open_remote_project(
+                        .ok();
+                        return;
+                    }
+                };
+
+            cx.spawn(async move |cx| {
+                let result = open_remote_project(
                     Connection::DevContainer(connection).into(),
                     vec![PathBuf::from(starting_directory)],
                     app_state,
@@ -2429,22 +2457,23 @@ impl RemoteServerProjects {
                     },
                     cx,
                 )
-                .await
-            }
-            .await;
-            if let Err(error) = result {
-                log::error!("Failed to attach to container: {error:#}");
-                cx.prompt(
-                    gpui::PromptLevel::Critical,
-                    &t!("Failed to attach to container"),
-                    Some(&error.to_string()),
-                    &[PromptButton::ok(t!("OK"))],
-                )
-                .await
-                .ok();
-            }
-        })
-        .detach();
+                .await;
+                if let Err(error) = result {
+                    log::error!("Failed to connect: {error:#}");
+                    cx.prompt(
+                        gpui::PromptLevel::Critical,
+                        &t!("Failed to connect"),
+                        Some(&error.to_string()),
+                        &[PromptButton::ok(t!("OK"))],
+                    )
+                    .await
+                    .ok();
+                }
+            })
+            .detach();
+
+            this.update(cx, |_, cx| cx.emit(DismissEvent)).ok();
+        }));
     }
 
     fn init_dev_container_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
