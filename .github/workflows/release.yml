@@ -3,17 +3,44 @@ on:
   push:
     tags:
       - v*
+  workflow_dispatch:
+    inputs:
+      macos_aarch64:
+        description: macOS (Apple Silicon)
+        type: boolean
+        default: true
+      macos_x86_64:
+        description: macOS (Intel)
+        type: boolean
+        default: true
+      linux_x86_64:
+        description: Linux (x86_64)
+        type: boolean
+        default: true
+      linux_aarch64:
+        description: Linux (ARM)
+        type: boolean
+        default: true
+      windows_x86_64:
+        description: Windows (x86_64)
+        type: boolean
+        default: true
 permissions:
   contents: write
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
 jobs:
-  check_version:
+  prepare:
     runs-on: ubuntu-24.04
+    outputs:
+      mac: ${{ steps.platforms.outputs.mac }}
+      linux: ${{ steps.platforms.outputs.linux }}
+      windows: ${{ steps.platforms.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
       - name: Check that the tag matches the crate version
+        if: github.event_name == 'push'
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/wu/Cargo.toml | head -1)
           if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
@@ -21,14 +48,41 @@ jobs:
             exit 1
           fi
       - name: Check that the changelog has entries for this version
+        if: github.event_name == 'push'
         run: script/changelog-section "${GITHUB_REF_NAME#v}" >/dev/null
+      - name: Pick the platforms to build
+        id: platforms
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MACOS_AARCH64: ${{ inputs.macos_aarch64 }}
+          MACOS_X86_64: ${{ inputs.macos_x86_64 }}
+          LINUX_X86_64: ${{ inputs.linux_x86_64 }}
+          LINUX_AARCH64: ${{ inputs.linux_aarch64 }}
+          WINDOWS_X86_64: ${{ inputs.windows_x86_64 }}
+        run: |
+          selected() { [ "$EVENT_NAME" = push ] || [ "$1" = true ]; }
+          join() { local IFS=,; echo "[$*]"; }
+          mac=()
+          if selected "$MACOS_AARCH64"; then mac+=('"aarch64"'); fi
+          if selected "$MACOS_X86_64"; then mac+=('"x86_64"'); fi
+          linux=()
+          if selected "$LINUX_X86_64"; then linux+=('{"arch":"x86_64","runner":"ubuntu-22.04"}'); fi
+          if selected "$LINUX_AARCH64"; then linux+=('{"arch":"aarch64","runner":"ubuntu-22.04-arm"}'); fi
+          windows=false
+          if selected "$WINDOWS_X86_64"; then windows=true; fi
+          {
+            echo "mac=$(join "${mac[@]}")"
+            echo "linux=$(join "${linux[@]}")"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
 
   bundle_mac:
-    needs: check_version
+    needs: prepare
+    if: needs.prepare.outputs.mac != '[]'
     strategy:
       fail-fast: false
       matrix:
-        arch: [aarch64, x86_64]
+        arch: ${{ fromJSON(needs.prepare.outputs.mac) }}
     # Intel builds are cross-compiled on the Apple Silicon runner.
     runs-on: macos-15
     timeout-minutes: 300
@@ -78,15 +132,12 @@ jobs:
           if-no-files-found: error
 
   bundle_linux:
-    needs: check_version
+    needs: prepare
+    if: needs.prepare.outputs.linux != '[]'
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: x86_64
-            runner: ubuntu-22.04
-          - arch: aarch64
-            runner: ubuntu-22.04-arm
+        include: ${{ fromJSON(needs.prepare.outputs.linux) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     env:
@@ -111,7 +162,8 @@ jobs:
           if-no-files-found: error
 
   bundle_windows:
-    needs: check_version
+    needs: prepare
+    if: needs.prepare.outputs.windows == 'true'
     runs-on: windows-2022
     timeout-minutes: 300
     steps:
@@ -134,6 +186,7 @@ jobs:
 
   release:
     needs: [bundle_mac, bundle_linux, bundle_windows]
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
