@@ -374,7 +374,7 @@ pub async fn attach_to_running_container(
         ],
     )
     .await?;
-    let (configured_user, working_directory) = inspect.trim().split_once('\t').unwrap_or_default();
+    let (configured_user, working_directory) = parse_user_and_working_directory(&inspect);
 
     let remote_user = match container_cli_output(use_podman, &["exec", &container.id, "id", "-un"])
         .await
@@ -384,7 +384,7 @@ pub async fn attach_to_running_container(
         _ => fallback_container_user(configured_user),
     };
 
-    let starting_directory = match working_directory.trim() {
+    let starting_directory = match working_directory {
         "" | "/" => container_cli_output(
             use_podman,
             &[
@@ -426,9 +426,12 @@ async fn container_cli_output(
         DevContainerError::DockerNotAvailable
     })?;
     if !output.status.success() {
-        return Err(DevContainerError::ContainerQueryFailed(
-            String::from_utf8_lossy(&output.stderr).trim().to_string(),
-        ));
+        let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(if message.is_empty() {
+            DevContainerError::CommandFailed(command.get_program().display().to_string())
+        } else {
+            DevContainerError::ContainerQueryFailed(message)
+        });
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -452,6 +455,12 @@ fn parse_running_containers(output: &str) -> Vec<RunningContainer> {
             })
         })
         .collect()
+}
+
+fn parse_user_and_working_directory(inspect_output: &str) -> (&str, &str) {
+    let line = inspect_output.lines().next().unwrap_or_default();
+    let (user, working_directory) = line.split_once('\t').unwrap_or((line, ""));
+    (user.trim(), working_directory.trim())
 }
 
 fn fallback_container_user(configured_user: &str) -> String {
@@ -628,7 +637,7 @@ mod tests {
 
     use crate::devcontainer_api::{
         DevContainerConfig, RunningContainer, fallback_container_user, find_configs_in_snapshot,
-        parse_running_containers,
+        parse_running_containers, parse_user_and_working_directory,
     };
     use fs::FakeFs;
     use gpui::TestAppContext;
@@ -657,6 +666,17 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn working_directory_is_kept_when_the_container_has_no_user() {
+        assert_eq!(parse_user_and_working_directory("\t/app\n"), ("", "/app"));
+        assert_eq!(
+            parse_user_and_working_directory("node\t/workspace\r\n"),
+            ("node", "/workspace")
+        );
+        assert_eq!(parse_user_and_working_directory("node\t\n"), ("node", ""));
+        assert_eq!(parse_user_and_working_directory("\t\n"), ("", ""));
     }
 
     #[test]
