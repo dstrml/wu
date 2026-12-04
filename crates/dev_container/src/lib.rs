@@ -61,8 +61,9 @@ use crate::oci::get_latest_oci_manifest;
 use crate::oci::get_oci_token;
 
 pub use devcontainer_api::{
-    DevContainerConfig, dev_container_worktree, find_configs_in_snapshot,
-    find_devcontainer_configs, start_dev_container_with_config,
+    DevContainerConfig, RunningContainer, attach_to_running_container, dev_container_worktree,
+    find_configs_in_snapshot, find_devcontainer_configs, list_running_containers,
+    start_dev_container_with_config,
 };
 
 /// Converts a string to a safe environment variable name.

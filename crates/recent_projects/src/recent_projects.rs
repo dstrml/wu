@@ -50,7 +50,7 @@ use workspace::{
     RecentWorkspace, SerializedWorkspaceLocation, Workspace, WorkspaceDb, WorkspaceId,
     notifications::DetachAndPromptErr, with_active_or_new_workspace,
 };
-use wu_actions::{OpenDevContainer, OpenRecent, OpenRemote};
+use wu_actions::{AttachToRunningContainer, OpenDevContainer, OpenRecent, OpenRemote};
 
 actions!(
     recent_projects,
@@ -554,6 +554,23 @@ pub fn init(cx: &mut App) {
 
     cx.on_action(|_: &OpenDevContainer, cx| {
         with_active_or_new_workspace(cx, open_dev_container);
+    });
+
+    cx.on_action(|_: &AttachToRunningContainer, cx| {
+        let create_new_window = default_open_in_new_window(cx);
+        with_active_or_new_workspace(cx, move |workspace, window, cx| {
+            let handle = cx.entity().downgrade();
+            let fs = workspace.project().read(cx).fs().clone();
+            workspace.toggle_modal(window, cx, |window, cx| {
+                RemoteServerProjects::new_attach_container(
+                    create_new_window,
+                    fs,
+                    window,
+                    handle,
+                    cx,
+                )
+            })
+        });
     });
 
     cx.observe_new(
