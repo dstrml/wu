@@ -4,8 +4,8 @@ version = "5.2.5"
 authors = ["Artur Kovacs <kovacs.artur.barnabas@gmail.com>"]
 license = "MIT"
 description = "Fork of trash 5.2.5 (zed-industries/trash-rs at 41c6c80), patched for windows 0.62"
+repository = "https://github.com/zed-industries/trash-rs"
 edition = "2021"
-publish = false
 
 [lints]
 workspace = true

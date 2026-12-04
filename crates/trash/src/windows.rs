@@ -487,6 +487,7 @@ impl IFileOperationProgressSink_Impl for TrashProgressSink_Impl {
 
 struct CoInitializer {}
 impl CoInitializer {
+    #[allow(unused_assignments)]
     fn new() -> CoInitializer {
         //let first = INITIALIZER_THREAD_COUNT.fetch_add(1, Ordering::SeqCst) == 0;
         #[cfg(all(not(feature = "coinit_multithreaded"), not(feature = "coinit_apartmentthreaded")))]
