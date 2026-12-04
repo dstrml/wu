@@ -1,4 +1,8 @@
 {
+  "projects::AttachToRunningContainer": {
+    "description": "打开正在运行的容器列表以附加到其中一个。",
+    "name": "附加到正在运行的容器"
+  },
   "projects::InitializeDevContainer": {
     "description": "为当前项目创建开发容器配置。",
     "name": "初始化开发容器"

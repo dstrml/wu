@@ -86,6 +86,7 @@ pub enum DevContainerError {
     /// expects those labels to be unique per project, so Zed can't choose
     /// which one to connect to. The user must remove the duplicate(s).
     MultipleMatchingContainers(Vec<String>),
+    ContainerQueryFailed(String),
 }
 
 impl Display for DevContainerError {
@@ -119,6 +120,7 @@ impl Display for DevContainerError {
                 DevContainerError::ResourceFetchFailed =>
                     "Failed to fetch resources from template or feature repository".to_string(),
                 DevContainerError::DevContainerValidationFailed(failure) => failure.to_string(),
+                DevContainerError::ContainerQueryFailed(message) => message.to_string(),
                 DevContainerError::MultipleMatchingContainers(ids) => format!(
                     "Multiple containers match this project's dev container labels ({}). \
                      Wu can't decide which to connect to. Stop and remove the stale one(s) with \
@@ -334,6 +336,131 @@ async fn check_for_docker(use_podman: bool) -> Result<(), DevContainerError> {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningContainer {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub status: String,
+}
+
+pub async fn list_running_containers(
+    use_podman: bool,
+) -> Result<Vec<RunningContainer>, DevContainerError> {
+    let output = container_cli_output(
+        use_podman,
+        &[
+            "ps",
+            "--no-trunc",
+            "--format",
+            "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}",
+        ],
+    )
+    .await?;
+    Ok(parse_running_containers(&output))
+}
+
+pub async fn attach_to_running_container(
+    container: &RunningContainer,
+    use_podman: bool,
+) -> Result<(DevContainerConnection, String), DevContainerError> {
+    let inspect = container_cli_output(
+        use_podman,
+        &[
+            "inspect",
+            "--format",
+            "{{.Config.User}}\t{{.Config.WorkingDir}}",
+            &container.id,
+        ],
+    )
+    .await?;
+    let (configured_user, working_directory) = inspect.trim().split_once('\t').unwrap_or_default();
+
+    let remote_user = match container_cli_output(use_podman, &["exec", &container.id, "id", "-un"])
+        .await
+        .map(|user| user.trim().to_string())
+    {
+        Ok(user) if !user.is_empty() => user,
+        _ => fallback_container_user(configured_user),
+    };
+
+    let starting_directory = match working_directory.trim() {
+        "" | "/" => container_cli_output(
+            use_podman,
+            &[
+                "exec",
+                "-u",
+                &remote_user,
+                &container.id,
+                "printenv",
+                "HOME",
+            ],
+        )
+        .await
+        .map(|home| home.trim().to_string())
+        .ok()
+        .filter(|home| !home.is_empty())
+        .unwrap_or_else(|| "/".to_string()),
+        directory => directory.to_string(),
+    };
+
+    let connection = DevContainerConnection {
+        name: container.name.clone(),
+        container_id: container.id.clone(),
+        use_podman,
+        remote_user,
+        extension_ids: Vec::new(),
+        remote_env: Default::default(),
+    };
+    Ok((connection, starting_directory))
+}
+
+async fn container_cli_output(
+    use_podman: bool,
+    arguments: &[&str],
+) -> Result<String, DevContainerError> {
+    let mut command = util::command::new_command(if use_podman { "podman" } else { "docker" });
+    command.args(arguments);
+    let output = command.output().await.map_err(|error| {
+        log::error!("Unable to run the container CLI: {error:?}");
+        DevContainerError::DockerNotAvailable
+    })?;
+    if !output.status.success() {
+        return Err(DevContainerError::ContainerQueryFailed(
+            String::from_utf8_lossy(&output.stderr).trim().to_string(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn parse_running_containers(output: &str) -> Vec<RunningContainer> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t').map(str::trim);
+            let id = fields.next().filter(|id| !id.is_empty())?;
+            let name = fields
+                .next()
+                .and_then(|names| names.split(',').next())
+                .filter(|name| !name.is_empty())
+                .unwrap_or(id);
+            Some(RunningContainer {
+                id: id.to_string(),
+                name: name.to_string(),
+                image: fields.next().unwrap_or_default().to_string(),
+                status: fields.next().unwrap_or_default().to_string(),
+            })
+        })
+        .collect()
+}
+
+fn fallback_container_user(configured_user: &str) -> String {
+    match configured_user.split(':').next().map(str::trim) {
+        Some(user) if !user.is_empty() => user.to_string(),
+        _ => "root".to_string(),
+    }
+}
+
 pub(crate) async fn apply_devcontainer_template(
     worktree: Entity<Worktree>,
     template: &DevContainerTemplate,
@@ -499,13 +626,45 @@ fn get_backup_project_name(remote_workspace_folder: &str, container_id: &str) ->
 mod tests {
     use std::path::PathBuf;
 
-    use crate::devcontainer_api::{DevContainerConfig, find_configs_in_snapshot};
+    use crate::devcontainer_api::{
+        DevContainerConfig, RunningContainer, fallback_container_user, find_configs_in_snapshot,
+        parse_running_containers,
+    };
     use fs::FakeFs;
     use gpui::TestAppContext;
     use project::Project;
     use serde_json::json;
     use settings::SettingsStore;
     use util::path;
+
+    #[test]
+    fn running_containers_are_read_from_ps_output() {
+        let output = "abc123\tweb,web-alias\tnginx:latest\tUp 2 hours\n\n\tignored\ndef456\t\t\t\n";
+        assert_eq!(
+            parse_running_containers(output),
+            vec![
+                RunningContainer {
+                    id: "abc123".to_string(),
+                    name: "web".to_string(),
+                    image: "nginx:latest".to_string(),
+                    status: "Up 2 hours".to_string(),
+                },
+                RunningContainer {
+                    id: "def456".to_string(),
+                    name: "def456".to_string(),
+                    image: String::new(),
+                    status: String::new(),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn container_user_falls_back_to_configured_user_or_root() {
+        assert_eq!(fallback_container_user("1000:1000"), "1000");
+        assert_eq!(fallback_container_user("node"), "node");
+        assert_eq!(fallback_container_user(""), "root");
+    }
 
     fn init_test(cx: &mut TestAppContext) {
         cx.update(|cx| {

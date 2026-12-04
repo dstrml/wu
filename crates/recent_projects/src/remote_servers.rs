@@ -8,7 +8,8 @@ use crate::{
 mod filter;
 
 use dev_container::{
-    DevContainerConfig, DevContainerContext, dev_container_worktree, find_devcontainer_configs,
+    DevContainerConfig, DevContainerContext, RunningContainer, attach_to_running_container,
+    dev_container_worktree, find_devcontainer_configs, list_running_containers,
     start_dev_container_with_config,
 };
 use editor::Editor;
@@ -790,6 +791,142 @@ impl ViewServerOptionsState {
     }
 }
 
+enum ContainerListState {
+    Loading,
+    Loaded,
+    Failed(SharedString),
+}
+
+struct ContainerPickerDelegate {
+    selected_index: usize,
+    containers: Vec<RunningContainer>,
+    matching_containers: Vec<RunningContainer>,
+    list_state: ContainerListState,
+    parent_modal: WeakEntity<RemoteServerProjects>,
+}
+
+impl ContainerPickerDelegate {
+    fn new(parent_modal: WeakEntity<RemoteServerProjects>) -> Self {
+        Self {
+            selected_index: 0,
+            containers: Vec::new(),
+            matching_containers: Vec::new(),
+            list_state: ContainerListState::Loading,
+            parent_modal,
+        }
+    }
+}
+
+impl PickerDelegate for ContainerPickerDelegate {
+    type ListItem = AnyElement;
+
+    fn name() -> &'static str {
+        "running container picker"
+    }
+
+    fn match_count(&self) -> usize {
+        self.matching_containers.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    fn set_selected_index(
+        &mut self,
+        ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) {
+        self.selected_index = ix;
+    }
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        t!("Select a running container").as_str().into()
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        Some(match &self.list_state {
+            ContainerListState::Loading => t!("Loading containers…"),
+            ContainerListState::Failed(message) => message.clone(),
+            ContainerListState::Loaded if self.containers.is_empty() => {
+                t!("No running containers")
+            }
+            ContainerListState::Loaded => t!("No matches"),
+        })
+    }
+
+    fn update_matches(
+        &mut self,
+        query: String,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        let query = query.trim().to_lowercase();
+        self.matching_containers = self
+            .containers
+            .iter()
+            .filter(|container| {
+                container.name.to_lowercase().contains(&query)
+                    || container.image.to_lowercase().contains(&query)
+                    || container.id.starts_with(&query)
+            })
+            .cloned()
+            .collect();
+
+        self.selected_index = std::cmp::min(
+            self.selected_index,
+            self.matching_containers.len().saturating_sub(1),
+        );
+
+        Task::ready(())
+    }
+
+    fn confirm(&mut self, secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        let Some(container) = self.matching_containers.get(self.selected_index).cloned() else {
+            return;
+        };
+        self.parent_modal
+            .update(cx, |modal, cx| {
+                modal.attach_to_container(container, secondary, window, cx);
+            })
+            .ok();
+    }
+
+    fn dismissed(&mut self, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        self.parent_modal
+            .update(cx, |modal, cx| {
+                modal.cancel(&menu::Cancel, window, cx);
+            })
+            .ok();
+    }
+
+    fn render_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let container = self.matching_containers.get(ix)?;
+        Some(
+            ListItem::new(("li-running-container", ix))
+                .inset(true)
+                .spacing(ui::ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .start_slot(Icon::new(IconName::Box).color(Color::Muted))
+                .child(
+                    v_flex().child(Label::new(container.name.clone())).child(
+                        Label::new(format!("{} · {}", container.image, container.status))
+                            .size(ui::LabelSize::Small)
+                            .color(Color::Muted),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
 enum Mode {
     Default,
     ViewServerOptions(ViewServerOptionsState),
@@ -797,6 +934,7 @@ enum Mode {
     ProjectPicker(Entity<ProjectPicker>),
     CreateRemoteServer(CreateRemoteServer),
     CreateRemoteDevContainer(CreateRemoteDevContainer),
+    AttachContainer(Entity<Picker<ContainerPickerDelegate>>),
     #[cfg(target_os = "windows")]
     AddWslDistro(AddWslDistro),
 }
@@ -813,6 +951,7 @@ impl Mode {
 enum RemoteMatch {
     AddServer,
     AddDevContainer,
+    AttachContainer,
     AddWsl,
     Separator,
     ServerHeader {
@@ -902,6 +1041,7 @@ impl RemoteServerPickerDelegate {
             if has_open_project && is_local {
                 matches.push(RemoteMatch::AddDevContainer);
             }
+            matches.push(RemoteMatch::AttachContainer);
             if cfg!(target_os = "windows") {
                 matches.push(RemoteMatch::AddWsl);
             }
@@ -1160,6 +1300,13 @@ impl PickerDelegate for RemoteServerPickerDelegate {
                     })
                     .ok();
             }
+            RemoteMatch::AttachContainer => {
+                remote_server_projects
+                    .update(cx, |this, cx| {
+                        this.init_attach_container_mode(window, cx);
+                    })
+                    .ok();
+            }
             RemoteMatch::AddWsl => {
                 #[cfg(target_os = "windows")]
                 remote_server_projects
@@ -1273,6 +1420,12 @@ impl PickerDelegate for RemoteServerPickerDelegate {
                 ix,
                 IconName::Plus,
                 t!("Connect Dev Container"),
+                selected,
+            )),
+            RemoteMatch::AttachContainer => Some(self.render_action_item(
+                ix,
+                IconName::Plus,
+                t!("Attach to Running Container"),
                 selected,
             )),
             RemoteMatch::AddWsl => {
@@ -1465,6 +1618,18 @@ impl RemoteServerProjects {
             log::error!("No active project directory for Dev Container");
         }
 
+        this
+    }
+
+    pub fn new_attach_container(
+        create_new_window: bool,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        workspace: WeakEntity<Workspace>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(create_new_window, fs, window, workspace, cx);
+        this.init_attach_container_mode(window, cx);
         this
     }
 
@@ -1893,7 +2058,7 @@ impl RemoteServerProjects {
 
                 self.create_ssh_server(state.address_editor.clone(), window, cx);
             }
-            Mode::CreateRemoteDevContainer(_) => {}
+            Mode::CreateRemoteDevContainer(_) | Mode::AttachContainer(_) => {}
             Mode::EditNickname(state) => {
                 let text = Some(state.editor.read(cx).text(cx)).filter(|text| !text.is_empty());
                 let index = state.index;
@@ -2193,6 +2358,93 @@ impl RemoteServerProjects {
         });
         cx.emit(DismissEvent);
         cx.notify();
+    }
+
+    fn init_attach_container_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let delegate = ContainerPickerDelegate::new(cx.weak_entity());
+        let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx).embedded());
+        let use_podman = dev_container::use_podman(cx);
+
+        self.dev_container_task = Some(cx.spawn_in(window, {
+            let picker = picker.downgrade();
+            async move |_, cx| {
+                let containers = list_running_containers(use_podman).await;
+                picker
+                    .update_in(cx, |picker, window, cx| {
+                        match containers {
+                            Ok(containers) => {
+                                picker.delegate.containers = containers;
+                                picker.delegate.list_state = ContainerListState::Loaded;
+                            }
+                            Err(error) => {
+                                log::error!("Failed to list running containers: {error:?}");
+                                picker.delegate.list_state =
+                                    ContainerListState::Failed(error.to_string().into());
+                            }
+                        }
+                        picker.refresh(window, cx);
+                    })
+                    .ok();
+            }
+        }));
+
+        self.mode = Mode::AttachContainer(picker);
+        cx.notify();
+    }
+
+    fn attach_to_container(
+        &mut self,
+        container: RunningContainer,
+        secondary_confirm: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(app_state) = self
+            .workspace
+            .read_with(cx, |workspace, _| workspace.app_state().clone())
+            .log_err()
+        else {
+            return;
+        };
+        let use_podman = dev_container::use_podman(cx);
+        let replace_window = match (self.create_new_window, secondary_confirm) {
+            (true, false) | (false, true) => None,
+            (true, true) | (false, false) => window.window_handle().downcast::<MultiWorkspace>(),
+        };
+        cx.emit(DismissEvent);
+
+        cx.spawn_in(window, async move |_, cx| {
+            let result = async {
+                let (connection, starting_directory) =
+                    attach_to_running_container(&container, use_podman)
+                        .await
+                        .map_err(|error| anyhow::anyhow!("{error}"))?;
+                open_remote_project(
+                    Connection::DevContainer(connection).into(),
+                    vec![PathBuf::from(starting_directory)],
+                    app_state,
+                    OpenOptions {
+                        requesting_window: replace_window,
+                        ..OpenOptions::default()
+                    },
+                    cx,
+                )
+                .await
+            }
+            .await;
+            if let Err(error) = result {
+                log::error!("Failed to attach to container: {error:#}");
+                cx.prompt(
+                    gpui::PromptLevel::Critical,
+                    &t!("Failed to attach to container"),
+                    Some(&error.to_string()),
+                    &[PromptButton::ok(t!("OK"))],
+                )
+                .await
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn init_dev_container_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3067,6 +3319,7 @@ impl Focusable for RemoteServerProjects {
         match &self.mode {
             Mode::Default => self.default_picker.focus_handle(cx),
             Mode::ProjectPicker(picker) => picker.focus_handle(cx),
+            Mode::AttachContainer(picker) => picker.focus_handle(cx),
             _ => self.focus_handle.clone(),
         }
     }
@@ -3102,6 +3355,10 @@ impl Render for RemoteServerProjects {
                 Mode::CreateRemoteDevContainer(state) => self
                     .render_create_dev_container(state, window, cx)
                     .into_any_element(),
+                Mode::AttachContainer(picker) => {
+                    picker.focus_handle(cx).focus(window, cx);
+                    v_flex().pb_1().child(picker.clone()).into_any_element()
+                }
                 Mode::EditNickname(state) => self
                     .render_edit_nickname(state, window, cx)
                     .into_any_element(),
