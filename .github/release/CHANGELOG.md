@@ -4,6 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Notify users on Wu <1.1.17 to manually reinstall.
+
 ## 1.6.0 - 2026-12-03
 
 - Add support for opening projects in Dev Containers.
