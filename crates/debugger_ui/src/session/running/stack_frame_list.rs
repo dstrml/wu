@@ -279,6 +279,9 @@ impl StackFrameList {
             }
         };
 
+        // A transient failure, like Delve's "unknown goroutine" at boot, must not stick.
+        self.error = None;
+
         let worktree_prefixes: Vec<_> = self
             .workspace
             .read_with(cx, |workspace, cx| {

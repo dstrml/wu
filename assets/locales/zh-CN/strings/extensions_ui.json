@@ -9,6 +9,7 @@
   "Copy Extension ID": "复制扩展 ID",
   "Debug Adapters": "调试适配器",
   "Dev extension '{extension_id}' is not installed.": "未安装开发扩展“{extension_id}”。",
+  "Disable Suggestions": "停用建议",
   "Do you want to install the recommended '{extension_id}' extension for '{file_name}' files?": "是否为“{file_name}”文件安装推荐的“{extension_id}”扩展？",
   "Don't show again": "不再显示",
   "Downloads: {count}": "下载次数：{count}",

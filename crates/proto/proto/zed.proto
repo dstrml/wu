@@ -415,7 +415,9 @@ message Envelope {
     GitCherryPick git_cherry_pick = 494;
     GitMergeResponse git_merge_response = 495;
     GitAbortMerge git_abort_merge = 496;
-    GitSquashCommits git_squash_commits = 497; // current max
+    GitSquashCommits git_squash_commits = 497;
+    GetTerminalShell get_terminal_shell = 498;
+    GetTerminalShellResponse get_terminal_shell_response = 499; // current max
   }
 
   reserved 87 to 88;

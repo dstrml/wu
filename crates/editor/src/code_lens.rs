@@ -1822,14 +1822,10 @@ mod tests {
             .unwrap()
             .drain(..)
             .collect::<HashSet<_>>();
-        // Once the lenses are first applied we insert a placeholder block per
-        // lens row so the line is reserved while the resolve is in flight.
-        // Those placeholder blocks add display height, so after scrolling to
-        // the end the visible buffer-row range is slightly smaller than it
-        // would be without them, and lens row 60 is just outside it.
+        // Row 60 is the topmost row still partly on screen after scrolling to the end.
         assert_eq!(
             after_scroll_resolved,
-            HashSet::from_iter([70, 80, 90]),
+            HashSet::from_iter([60, 70, 80, 90]),
             "Only newly visible lenses at the bottom should be resolved, not middle ones"
         );
     }

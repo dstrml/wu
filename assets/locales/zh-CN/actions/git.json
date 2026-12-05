@@ -66,6 +66,10 @@
     "name": "创建远程仓库",
     "description": "创建 Git 远程仓库。"
   },
+  "git::CreateTagAtHead": {
+    "name": "在 HEAD 创建标签",
+    "description": "在 HEAD 创建标签。"
+  },
   "git::CreateWorktree": {
     "name": "创建工作树",
     "description": "创建新的 Git 工作树，并将工作区切换到该工作树。在统一的工作树选择器中选择“创建新工作树”项时触发。"

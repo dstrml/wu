@@ -62,7 +62,7 @@ use std::{
     future::Future,
     io::Read,
     mem::{self},
-    ops::{Deref, DerefMut, Range},
+    ops::{Bound, Deref, DerefMut, Range},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
@@ -76,7 +76,7 @@ use text::{LineEnding, Rope};
 use util::{
     ResultExt, maybe,
     paths::{PathMatcher, PathStyle, SanitizedPath, home_dir},
-    rel_path::RelPath,
+    rel_path::{RelPath, RelPathBuf},
 };
 pub use worktree_settings::WorktreeSettings;
 
@@ -2959,6 +2959,26 @@ impl Snapshot {
 }
 
 impl LocalSnapshot {
+    /// Maps an absolute path inside a scanned external (symlinked) directory,
+    /// given by its canonical form, to its path within this worktree.
+    pub fn relative_path_for_external_abs_path(&self, abs_path: &Path) -> Option<RelPathBuf> {
+        let mut query = abs_path;
+        loop {
+            let (canonical, relative) = self
+                .external_canonical_to_relative
+                .range::<Path, _>((Bound::Unbounded, Bound::Included(query)))
+                .next_back()?;
+            if let Ok(suffix) = abs_path.strip_prefix(canonical) {
+                let suffix = RelPath::new(suffix, PathStyle::local()).ok()?;
+                return Some(relative.join(&suffix));
+            }
+            // The nearest smaller key can sit under a sibling, so retry from the common ancestor.
+            query = query
+                .ancestors()
+                .find(|ancestor| canonical.starts_with(ancestor))?;
+        }
+    }
+
     fn local_repo_for_work_directory_path(&self, path: &RelPath) -> Option<&LocalRepositoryEntry> {
         self.git_repositories
             .iter()
@@ -3822,6 +3842,10 @@ impl language::File for File {
 
     fn full_path(&self, cx: &App) -> PathBuf {
         self.worktree.read(cx).full_path(&self.path)
+    }
+
+    fn file_system_abs_path(&self, cx: &App) -> Option<PathBuf> {
+        Some(self.worktree.read(cx).absolutize(&self.path))
     }
 
     /// Returns the last component of this handle's absolute path. If this handle refers to the root
@@ -5078,24 +5102,10 @@ impl BackgroundScanner {
                     && let Ok(path) = RelPath::new(path, PathStyle::local())
                 {
                     path
-                } else if let Some(path) = snapshot.external_canonical_to_relative.iter().find_map(
-                    |(canonical, relative)| {
-                        abs_path
-                            .as_path()
-                            .strip_prefix(canonical.as_ref())
-                            .ok()
-                            .and_then(|suffix| {
-                                RelPath::new(suffix, PathStyle::local())
-                                    .ok()
-                                    .map(|suffix_rel| {
-                                        std::borrow::Cow::Owned(
-                                            relative.join(&suffix_rel).to_rel_path_buf(),
-                                        )
-                                    })
-                            })
-                    },
-                ) {
-                    path
+                } else if let Some(path) =
+                    snapshot.relative_path_for_external_abs_path(abs_path.as_path())
+                {
+                    std::borrow::Cow::Owned(path)
                 } else {
                     skip_ix(&mut ranges_to_drop, ix);
                     continue;
@@ -5411,6 +5421,32 @@ impl BackgroundScanner {
         let mut root_canonical_path = None;
         let mut new_entries: Vec<Entry> = Vec::new();
         let mut new_jobs: Vec<Option<ScanJob>> = Vec::new();
+
+        // Watch before reading so a child created after enumeration still
+        // produces an event.
+        //
+        // For external entries, watch the canonical (resolved) path so OS-level
+        // FS events on the real filesystem location are observed. The same
+        // canonical path is stored in both `external_canonical_to_relative`
+        // (for translating canonical-path FS events back to worktree-relative
+        // paths) and `watched_dir_abs_paths_by_entry_id` (used by `remove_path`
+        // to know which abs path to unwatch), so both cleanup paths agree on
+        // the path the watcher was actually registered on.
+        let watched_abs_path: Option<Arc<Path>> = if job.is_external {
+            self.fs
+                .canonicalize(job.abs_path.as_ref())
+                .await
+                .ok()
+                .map(|canonical| {
+                    let canonical: Arc<Path> = canonical.into();
+                    self.watcher.add(&canonical).log_err();
+                    canonical
+                })
+        } else {
+            self.watcher.add(job.abs_path.as_ref()).log_err();
+            Some(job.abs_path.clone())
+        };
+
         let mut child_paths = self
             .fs
             .read_dir(&job.abs_path)
@@ -5627,33 +5663,6 @@ impl BackgroundScanner {
         }
 
         state.populate_dir(job.path.clone(), new_entries, new_ignore);
-        // For external entries, watch the canonical (resolved) path so OS-level
-        // FS events on the real filesystem location are observed. The same
-        // canonical path is stored in both `external_canonical_to_relative`
-        // (for translating canonical-path FS events back to worktree-relative
-        // paths) and `watched_dir_abs_paths_by_entry_id` (used by `remove_path`
-        // to know which abs path to unwatch), so both cleanup paths agree on
-        // the path the watcher was actually registered on.
-        //
-        // `canonicalize` is an async filesystem operation that may suspend, so
-        // the lock must not be held across the await point below.
-        drop(state);
-        let watched_abs_path: Option<Arc<Path>> = if job.is_external {
-            self.fs
-                .canonicalize(job.abs_path.as_ref())
-                .await
-                .ok()
-                .map(|canonical| {
-                    let canonical: Arc<Path> = canonical.into();
-                    self.watcher.add(&canonical).log_err();
-                    canonical
-                })
-        } else {
-            self.watcher.add(job.abs_path.as_ref()).log_err();
-            Some(job.abs_path.clone())
-        };
-
-        let mut state = self.state.lock().await;
         if let Some(watched_abs_path) = &watched_abs_path {
             if job.is_external {
                 state
@@ -6045,8 +6054,7 @@ impl BackgroundScanner {
                 ignore_stack.append(IgnoreKind::Gitignore(job.abs_path.clone()), ignore.clone());
         }
 
-        let mut entries_by_id_edits = Vec::new();
-        let mut entries_by_path_edits = Vec::new();
+        let mut ignore_changes = Vec::new();
         let Some(path) = job
             .abs_path
             .strip_prefix(snapshot.abs_path.as_path())
@@ -6077,6 +6085,24 @@ impl BackgroundScanner {
             entry.is_ignored = ignore_stack.is_abs_path_ignored(&abs_path, entry.is_dir());
 
             if entry.is_dir() {
+                let state = self.state.lock().await;
+                let Some(current_entry) = state
+                    .snapshot
+                    .entry_for_id(entry.id)
+                    .filter(|current| current.path == entry.path && current.is_dir())
+                else {
+                    continue;
+                };
+                let is_ignored = entry.is_ignored;
+                entry = current_entry.clone();
+                if state
+                    .snapshot
+                    .entries_by_id
+                    .get(&entry.id, ())
+                    .is_some_and(|path_entry| path_entry.scan_id <= snapshot.scan_id)
+                {
+                    entry.is_ignored = is_ignored;
+                }
                 let child_ignore_stack = if entry.is_ignored {
                     IgnoreStack::all()
                 } else {
@@ -6090,7 +6116,6 @@ impl BackgroundScanner {
                     && entry.kind.is_unloaded()
                     && (was_ignored || ignore_stack.repo_root.is_some())
                 {
-                    let state = self.state.lock().await;
                     if self.should_scan_directory(&state, &entry, ignore_stack.repo_root.is_some())
                     {
                         state
@@ -6104,6 +6129,7 @@ impl BackgroundScanner {
                     }
                 }
 
+                drop(state);
                 job.ignore_queue
                     .send(UpdateIgnoreStatusJob {
                         abs_path: abs_path.clone(),
@@ -6116,21 +6142,36 @@ impl BackgroundScanner {
             }
 
             if entry.is_ignored != was_ignored {
-                let mut path_entry = snapshot.entries_by_id.get(&entry.id, ()).unwrap().clone();
-                path_entry.scan_id = snapshot.scan_id;
-                path_entry.is_ignored = entry.is_ignored;
-                entries_by_id_edits.push(Edit::Insert(path_entry));
-                entries_by_path_edits.push(Edit::Insert(entry));
+                ignore_changes.push((entry.id, entry.path, entry.is_ignored));
             }
         }
 
         let state = &mut self.state.lock().await;
-        for edit in &entries_by_path_edits {
-            if let Edit::Insert(entry) = edit
-                && let Err(ix) = state.changed_paths.binary_search(&entry.path)
-            {
-                state.changed_paths.insert(ix, entry.path.clone());
+        let mut entries_by_id_edits = Vec::new();
+        let mut entries_by_path_edits = Vec::new();
+        for (entry_id, path, is_ignored) in ignore_changes {
+            let Some(path_entry) = state.snapshot.entries_by_id.get(&entry_id, ()) else {
+                continue;
+            };
+            if path_entry.path != path || path_entry.scan_id > snapshot.scan_id {
+                continue;
             }
+            let Some(entry) = state.snapshot.entry_for_path(&path) else {
+                continue;
+            };
+            if entry.id != entry_id || entry.is_ignored == is_ignored {
+                continue;
+            }
+            let mut path_entry = path_entry.clone();
+            let mut entry = entry.clone();
+            path_entry.scan_id = state.snapshot.scan_id;
+            path_entry.is_ignored = is_ignored;
+            entry.is_ignored = is_ignored;
+            if let Err(index) = state.changed_paths.binary_search(&path) {
+                state.changed_paths.insert(index, path);
+            }
+            entries_by_id_edits.push(Edit::Insert(path_entry));
+            entries_by_path_edits.push(Edit::Insert(entry));
         }
 
         state

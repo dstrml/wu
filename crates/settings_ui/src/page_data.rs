@@ -384,6 +384,27 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
+    fn extensions_section() -> [SettingsPageItem; 2] {
+        [
+            SettingsPageItem::SectionHeader(n!("Extensions")),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Suggest Extensions"),
+                description: n!(
+                    "Whether to suggest installing extensions based on the files you open."
+                ),
+                field: Box::new(SettingField {
+                    json_path: Some("suggest_extensions"),
+                    pick: |settings_content| Some(&settings_content.extension.suggest_extensions),
+                    write: |settings_content, value, _| {
+                        settings_content.extension.suggest_extensions = value.unwrap_or(true);
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     SettingsPage {
         title: n!("General"),
         items: concat_sections!(
@@ -393,6 +414,7 @@ fn general_page(cx: &App) -> SettingsPage {
             workspace_restoration_section(),
             scoped_settings_section(),
             auto_update_section(),
+            extensions_section(),
         )
         .into(),
     }
@@ -1044,7 +1066,7 @@ fn appearance_page() -> SettingsPage {
         ]
     }
 
-    fn markdown_preview_font_section() -> [SettingsPageItem; 4] {
+    fn markdown_preview_font_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Markdown Preview Font")),
             SettingsPageItem::SettingItem(SettingItem {
@@ -1060,6 +1082,7 @@ fn appearance_page() -> SettingsPage {
                             .as_ref()
                             .and_then(|preview| preview.font_family.as_ref())
                             .or(settings_content.theme.markdown_preview_font_family.as_ref())
+                            .or(settings_content.theme.ui_font_family.as_ref())
                     },
                     write: |settings_content, value, _| {
                         settings_content.theme.markdown_preview_font_family = None;
@@ -1088,6 +1111,7 @@ fn appearance_page() -> SettingsPage {
                                 .theme
                                 .markdown_preview_code_font_family
                                 .as_ref())
+                            .or(settings_content.theme.buffer_font_family.as_ref())
                     },
                     write: |settings_content, value, _| {
                         settings_content.theme.markdown_preview_code_font_family = None;
@@ -1121,6 +1145,30 @@ fn appearance_page() -> SettingsPage {
                             .markdown_preview
                             .get_or_insert_default()
                             .font_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Heading Font Weight"),
+                description: n!(
+                    "Font weight for headings in the markdown preview, in CSS units from 100 to 900."
+                ),
+                field: Box::new(SettingField {
+                    json_path: Some("markdown_preview.heading_font_weight"),
+                    pick: |settings_content| {
+                        settings_content
+                            .markdown_preview
+                            .as_ref()?
+                            .heading_font_weight
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .markdown_preview
+                            .get_or_insert_default()
+                            .heading_font_weight = value;
                     },
                 }),
                 metadata: None,
@@ -3218,7 +3266,7 @@ fn search_and_files_page() -> SettingsPage {
         ]
     }
 
-    fn file_finder_section() -> [SettingsPageItem; 4] {
+    fn file_finder_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("File Finder")),
             // todo: null by default
@@ -3281,6 +3329,30 @@ fn search_and_files_page() -> SettingsPage {
                             .file_finder
                             .get_or_insert_default()
                             .skip_focus_for_active_in_search = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Prefill Query From Selection"),
+                description: n!(
+                    "Whether to pre-fill the file finder's query with the text selected in the focused item (e.g. an editor or a terminal)."
+                ),
+                field: Box::new(SettingField {
+                    json_path: Some("file_finder.prefill_query_from_selection"),
+                    pick: |settings_content| {
+                        settings_content
+                            .file_finder
+                            .as_ref()?
+                            .prefill_query_from_selection
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .file_finder
+                            .get_or_insert_default()
+                            .prefill_query_from_selection = value;
                     },
                 }),
                 metadata: None,
@@ -8599,7 +8671,7 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
         ]
     }
 
-    fn wrapping_section() -> [SettingsPageItem; 6] {
+    fn wrapping_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader(n!("Wrapping")),
             SettingsPageItem::SettingItem(SettingItem {
@@ -8615,6 +8687,25 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                     write: |settings_content, value, _| {
                         language_settings_field_mut(settings_content, value, |language, value| {
                             language.soft_wrap = value;
+                        })
+                    },
+                }),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Soft Wrap Indent"),
+                description: n!("How to indent soft-wrapped lines."),
+                field: Box::new(SettingField {
+                    json_path: Some("languages.$(language).soft_wrap_indent"),
+                    pick: |settings_content| {
+                        language_settings_field(settings_content, |language| {
+                            language.soft_wrap_indent.as_ref()
+                        })
+                    },
+                    write: |settings_content, value, _| {
+                        language_settings_field_mut(settings_content, value, |language, value| {
+                            language.soft_wrap_indent = value;
                         })
                     },
                 }),

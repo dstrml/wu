@@ -52,9 +52,14 @@ impl FsWatcher {
     fn add_existing_path(&self, path: Arc<Path>) -> anyhow::Result<()> {
         let case_insensitive = case_insensitive_path(&path);
         let key = WatchKey::for_registration(SanitizedPath::new(&path), case_insensitive);
-        if self.registrations.lock().contains_key(&key) {
+        let existing = self.registrations.lock().get(&key).copied();
+        if let Some(existing) = existing {
             log::trace!("path to watch is already watched: {path:?}");
-            return Ok(());
+            return global_watcher().rewatch_if_stale(
+                SanitizedPath::new(&path),
+                &key,
+                existing.mode,
+            );
         }
         match register_existing_path(
             path.clone(),
@@ -499,7 +504,11 @@ async fn poll_path_until_created(
 
         // Probe case sensitivity now that the path exists, rather than at add
         // time when it didn't.
-        let case_insensitive = case_insensitive_path(path.as_ref());
+        let case_insensitive = smol::unblock({
+            let path = path.clone();
+            move || case_insensitive_path(path.as_ref())
+        })
+        .await;
         let key = WatchKey::for_registration(SanitizedPath::new(&path), case_insensitive);
 
         if registrations.lock().contains_key(&key) {
@@ -507,12 +516,15 @@ async fn poll_path_until_created(
             return;
         }
 
-        match register_existing_path(
-            path.clone(),
-            case_insensitive,
-            tx.clone(),
-            pending_path_events.clone(),
-        ) {
+        let registration = smol::unblock({
+            let path = path.clone();
+            let tx = tx.clone();
+            let pending_path_events = pending_path_events.clone();
+            move || register_existing_path(path, case_insensitive, tx, pending_path_events)
+        })
+        .await;
+
+        match registration {
             Ok(Some(registration)) => {
                 {
                     let mut pending_registrations = pending_registrations.lock();
@@ -692,6 +704,7 @@ struct WatcherRegistrationState {
 struct PathRegistrationState {
     watcher_ids: Vec<WatcherRegistrationId>,
     has_os_watcher: bool,
+    stale: bool,
 }
 
 /// The registered watch paths for one watcher mode, keyed by [`WatchKey`] so that
@@ -717,6 +730,49 @@ impl WatchPaths {
 
     fn remove(&mut self, key: &WatchKey) {
         self.0.remove(key);
+    }
+
+    /// Flags watches the OS may have dropped after a delete, rename or overflow.
+    fn mark_stale(&mut self, event: &notify::Event) {
+        if event.need_rescan() {
+            for path_state in self.0.values_mut() {
+                path_state.stale = true;
+            }
+            return;
+        }
+        let renamed = matches!(
+            event.kind,
+            EventKind::Modify(notify::event::ModifyKind::Name(_))
+        );
+        if !renamed && !matches!(event.kind, EventKind::Remove(_)) {
+            return;
+        }
+        for path in &event.paths {
+            let path = SanitizedPath::new(path);
+            for event_key in [WatchKey::exact(path), WatchKey::folded(path)] {
+                let Some(path_state) = self.0.get_mut(&event_key) else {
+                    continue;
+                };
+                path_state.stale = true;
+                if !renamed {
+                    continue;
+                }
+                for (key, path_state) in &mut self.0 {
+                    let descendant = match (key, &event_key) {
+                        (WatchKey::Exact(key), WatchKey::Exact(event_key)) => {
+                            key.starts_with(event_key)
+                        }
+                        (WatchKey::Folded(key), WatchKey::Folded(event_key)) => {
+                            Path::new(key.as_ref()).starts_with(Path::new(event_key.as_ref()))
+                        }
+                        _ => false,
+                    };
+                    if descendant {
+                        path_state.stale = true;
+                    }
+                }
+            }
+        }
     }
 
     /// True if a recursive registration on a strict ancestor already covers
@@ -835,7 +891,11 @@ impl GlobalWatcher {
             )
         };
 
-        if !path_already_covered && !path_already_registered {
+        if path_already_registered {
+            drop(state);
+            self.rewatch_if_stale(&path, &key, mode)?;
+            state = self.state.lock();
+        } else if !path_already_covered {
             if mode == WatcherMode::Native && state.is_native_watch_limit_cooldown_active() {
                 return Ok(None);
             }
@@ -869,9 +929,39 @@ impl GlobalWatcher {
             .or_insert_with(|| PathRegistrationState {
                 watcher_ids: vec![id],
                 has_os_watcher: !path_already_covered,
+                stale: false,
             });
 
         Ok(Some(id))
+    }
+
+    fn rewatch_if_stale(
+        &self,
+        path: &SanitizedPath,
+        key: &WatchKey,
+        mode: WatcherMode,
+    ) -> anyhow::Result<()> {
+        {
+            let mut state = self.state.lock();
+            let Some(path_state) = state.path_registrations(mode).get_mut(key) else {
+                return Ok(());
+            };
+            if !path_state.stale {
+                return Ok(());
+            }
+            path_state.stale = false;
+        }
+
+        log::trace!("rewatching stale path: {path:?}");
+        // A renamed directory keeps its watch under the old path, and the backend skips duplicates.
+        self.unwatch(path.as_path(), mode).log_err();
+        if let Err(error) = self.watch(path.as_path(), mode) {
+            if let Some(path_state) = self.state.lock().path_registrations(mode).get_mut(key) {
+                path_state.stale = true;
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     fn enqueue(&self, mode: WatcherMode, event: Result<notify::Event, notify::Error>) {
@@ -902,7 +992,12 @@ impl GlobalWatcher {
         log::trace!("global handle event for {mode:?}: {event:?}");
 
         let callbacks = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
+            let native_watches_are_recursive =
+                cfg!(any(target_os = "windows", target_os = "macos"));
+            if mode == WatcherMode::Native && !native_watches_are_recursive {
+                state.native_path_registrations.mark_stale(&event);
+            }
             if event.need_rescan() {
                 let callbacks = state
                     .watchers
@@ -1229,6 +1324,62 @@ mod tests {
         path_events: Vec<PathEvent>,
         expected_pending_paths: Vec<PathEvent>,
         expected_path_events: Vec<PathEvent>,
+    }
+
+    #[test]
+    fn removed_or_renamed_path_is_rewatched_once() {
+        let dir = PathBuf::from("/Repo/Dir");
+        let subdir = PathBuf::from("/Repo/Dir/Subdir");
+        let removal = notify::Event {
+            paths: vec![dir.clone()],
+            ..notify::Event::new(EventKind::Remove(notify::event::RemoveKind::Folder))
+        };
+        let overflow = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        let rename = |path: &str| notify::Event {
+            paths: vec![PathBuf::from(path)],
+            ..notify::Event::new(EventKind::Modify(notify::event::ModifyKind::Name(
+                notify::event::RenameMode::From,
+            )))
+        };
+
+        for (event, case_insensitive, rewatched) in [
+            (removal, false, &dir),
+            (overflow, false, &dir),
+            (rename("/Repo/Dir"), false, &subdir),
+            (rename("/repo/dir"), true, &subdir),
+        ] {
+            let backend = Arc::new(Mutex::new(FakeWatchBackend::default()));
+            let watcher = test_watcher_with_backends(Some(backend.clone()), None);
+            for path in [&dir, &subdir] {
+                watcher
+                    .add(
+                        path.as_path().into(),
+                        WatcherMode::Native,
+                        case_insensitive,
+                        |_| {},
+                    )
+                    .expect("add watch")
+                    .expect("watch registered");
+            }
+            backend.lock().watch_calls.clear();
+
+            watcher
+                .state
+                .lock()
+                .native_path_registrations
+                .mark_stale(&event);
+            let rewatched = SanitizedPath::new(rewatched);
+            let key = WatchKey::for_registration(rewatched, case_insensitive);
+            for _ in 0..2 {
+                watcher
+                    .rewatch_if_stale(rewatched, &key, WatcherMode::Native)
+                    .expect("rewatch");
+            }
+
+            let backend = backend.lock();
+            assert_eq!(backend.watch_calls, &[rewatched.as_path().to_path_buf()]);
+            assert_eq!(backend.unwatch_calls, &[rewatched.as_path().to_path_buf()]);
+        }
     }
 
     #[test]
