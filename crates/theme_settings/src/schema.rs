@@ -1,7 +1,6 @@
 #![allow(missing_docs)]
 
 use gpui::{HighlightStyle, Hsla};
-use palette::FromColor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::IntoGpui;
@@ -11,7 +10,7 @@ pub use settings::{
 };
 pub use settings::{FontWeightContent, WindowBackgroundContent};
 
-use theme::{StatusColorsRefinement, ThemeColorsRefinement};
+use theme::{StatusColorsRefinement, ThemeColorsRefinement, try_parse_color};
 
 const LIGHT_DIFF_HUNK_FILLED_OPACITY: f32 = 0.16;
 const LIGHT_DIFF_HUNK_HOLLOW_BACKGROUND_OPACITY: f32 = 0.08;
@@ -44,14 +43,8 @@ pub fn syntax_overrides(this: &settings::ThemeStyleContent) -> Vec<(String, High
             (
                 key.clone(),
                 HighlightStyle {
-                    color: style
-                        .color
-                        .as_ref()
-                        .and_then(|color| theme::try_parse_color(color).ok()),
-                    background_color: style
-                        .background_color
-                        .as_ref()
-                        .and_then(|color| theme::try_parse_color(color).ok()),
+                    color: optional_color(&style.color),
+                    background_color: optional_color(&style.background_color),
                     font_style: style.font_style.map(|s| s.into_gpui()),
                     font_weight: style.font_weight.map(|w| w.into_gpui()),
                     ..Default::default()
@@ -63,174 +56,48 @@ pub fn syntax_overrides(this: &settings::ThemeStyleContent) -> Vec<(String, High
 
 pub fn status_colors_refinement(colors: &settings::StatusColorsContent) -> StatusColorsRefinement {
     StatusColorsRefinement {
-        conflict: colors
-            .conflict
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        conflict_background: colors
-            .conflict_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        conflict_border: colors
-            .conflict_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        created: colors
-            .created
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        created_background: colors
-            .created_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        created_border: colors
-            .created_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        deleted: colors
-            .deleted
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        deleted_background: colors
-            .deleted_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        deleted_border: colors
-            .deleted_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        error: colors
-            .error
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        error_background: colors
-            .error_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        error_border: colors
-            .error_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        hidden: colors
-            .hidden
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        hidden_background: colors
-            .hidden_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        hidden_border: colors
-            .hidden_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        hint: colors
-            .hint
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        hint_background: colors
-            .hint_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        hint_border: colors
-            .hint_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ignored: colors
-            .ignored
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ignored_background: colors
-            .ignored_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ignored_border: colors
-            .ignored_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        info: colors
-            .info
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        info_background: colors
-            .info_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        info_border: colors
-            .info_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        modified: colors
-            .modified
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        modified_background: colors
-            .modified_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        modified_border: colors
-            .modified_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        predictive: colors
-            .predictive
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        predictive_background: colors
-            .predictive_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        predictive_border: colors
-            .predictive_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        renamed: colors
-            .renamed
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        renamed_background: colors
-            .renamed_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        renamed_border: colors
-            .renamed_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        success: colors
-            .success
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        success_background: colors
-            .success_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        success_border: colors
-            .success_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        unreachable: colors
-            .unreachable
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        unreachable_background: colors
-            .unreachable_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        unreachable_border: colors
-            .unreachable_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        warning: colors
-            .warning
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        warning_background: colors
-            .warning_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        warning_border: colors
-            .warning_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+        conflict: optional_color(&colors.conflict),
+        conflict_background: optional_color(&colors.conflict_background),
+        conflict_border: optional_color(&colors.conflict_border),
+        created: optional_color(&colors.created),
+        created_background: optional_color(&colors.created_background),
+        created_border: optional_color(&colors.created_border),
+        deleted: optional_color(&colors.deleted),
+        deleted_background: optional_color(&colors.deleted_background),
+        deleted_border: optional_color(&colors.deleted_border),
+        error: optional_color(&colors.error),
+        error_background: optional_color(&colors.error_background),
+        error_border: optional_color(&colors.error_border),
+        hidden: optional_color(&colors.hidden),
+        hidden_background: optional_color(&colors.hidden_background),
+        hidden_border: optional_color(&colors.hidden_border),
+        hint: optional_color(&colors.hint),
+        hint_background: optional_color(&colors.hint_background),
+        hint_border: optional_color(&colors.hint_border),
+        ignored: optional_color(&colors.ignored),
+        ignored_background: optional_color(&colors.ignored_background),
+        ignored_border: optional_color(&colors.ignored_border),
+        info: optional_color(&colors.info),
+        info_background: optional_color(&colors.info_background),
+        info_border: optional_color(&colors.info_border),
+        modified: optional_color(&colors.modified),
+        modified_background: optional_color(&colors.modified_background),
+        modified_border: optional_color(&colors.modified_border),
+        predictive: optional_color(&colors.predictive),
+        predictive_background: optional_color(&colors.predictive_background),
+        predictive_border: optional_color(&colors.predictive_border),
+        renamed: optional_color(&colors.renamed),
+        renamed_background: optional_color(&colors.renamed_background),
+        renamed_border: optional_color(&colors.renamed_border),
+        success: optional_color(&colors.success),
+        success_background: optional_color(&colors.success_background),
+        success_border: optional_color(&colors.success_border),
+        unreachable: optional_color(&colors.unreachable),
+        unreachable_background: optional_color(&colors.unreachable_background),
+        unreachable_border: optional_color(&colors.unreachable_border),
+        warning: optional_color(&colors.warning),
+        warning_background: optional_color(&colors.warning_background),
+        warning_border: optional_color(&colors.warning_border),
     }
 }
 
@@ -239,63 +106,24 @@ pub fn theme_colors_refinement(
     status_colors: &StatusColorsRefinement,
     is_light: bool,
 ) -> ThemeColorsRefinement {
-    let border = this
-        .border
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok());
-    let editor_document_highlight_read_background = this
-        .editor_document_highlight_read_background
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok());
-    let scrollbar_thumb_background = this
-        .scrollbar_thumb_background
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok())
-        .or_else(|| {
-            this.deprecated_scrollbar_thumb_background
-                .as_ref()
-                .and_then(|color| try_parse_color(color).ok())
-        });
-    let scrollbar_thumb_hover_background = this
-        .scrollbar_thumb_hover_background
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok());
-    let scrollbar_thumb_active_background = this
-        .scrollbar_thumb_active_background
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok())
-        .or(scrollbar_thumb_background);
-    let scrollbar_thumb_border = this
-        .scrollbar_thumb_border
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok());
-    let element_hover = this
-        .element_hover
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok());
-    let panel_background = this
-        .panel_background
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok());
-    let search_match_background = this
-        .search_match_background
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok());
-    let search_active_match_background = this
-        .search_active_match_background
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok())
-        .or(search_match_background);
-    let version_control_added = this
-        .version_control_added
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok())
-        .or(status_colors.created);
-    let version_control_deleted = this
-        .version_control_deleted
-        .as_ref()
-        .and_then(|color| try_parse_color(color).ok())
-        .or(status_colors.deleted);
+    let border = optional_color(&this.border);
+    let editor_document_highlight_read_background =
+        optional_color(&this.editor_document_highlight_read_background);
+    let scrollbar_thumb_background = optional_color(&this.scrollbar_thumb_background)
+        .or_else(|| optional_color(&this.deprecated_scrollbar_thumb_background));
+    let scrollbar_thumb_hover_background = optional_color(&this.scrollbar_thumb_hover_background);
+    let scrollbar_thumb_active_background =
+        optional_color(&this.scrollbar_thumb_active_background).or(scrollbar_thumb_background);
+    let scrollbar_thumb_border = optional_color(&this.scrollbar_thumb_border);
+    let element_hover = optional_color(&this.element_hover);
+    let panel_background = optional_color(&this.panel_background);
+    let search_match_background = optional_color(&this.search_match_background);
+    let search_active_match_background =
+        optional_color(&this.search_active_match_background).or(search_match_background);
+    let version_control_added =
+        optional_color(&this.version_control_added).or(status_colors.created);
+    let version_control_deleted =
+        optional_color(&this.version_control_deleted).or(status_colors.deleted);
     let (hunk_fill, hunk_hollow_bg, hunk_hollow_border) = if is_light {
         (
             LIGHT_DIFF_HUNK_FILLED_OPACITY,
@@ -311,486 +139,165 @@ pub fn theme_colors_refinement(
     };
     ThemeColorsRefinement {
         border,
-        border_variant: this
-            .border_variant
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        border_focused: this
-            .border_focused
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        border_selected: this
-            .border_selected
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        border_transparent: this
-            .border_transparent
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        border_disabled: this
-            .border_disabled
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        elevated_surface_background: this
-            .elevated_surface_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        surface_background: this
-            .surface_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        background: this
-            .background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        element_background: this
-            .element_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+        border_variant: optional_color(&this.border_variant),
+        border_focused: optional_color(&this.border_focused),
+        border_selected: optional_color(&this.border_selected),
+        border_transparent: optional_color(&this.border_transparent),
+        border_disabled: optional_color(&this.border_disabled),
+        elevated_surface_background: optional_color(&this.elevated_surface_background),
+        surface_background: optional_color(&this.surface_background),
+        background: optional_color(&this.background),
+        element_background: optional_color(&this.element_background),
         element_hover,
-        element_active: this
-            .element_active
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        element_selected: this
-            .element_selected
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        element_disabled: this
-            .element_disabled
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        element_selection_background: this
-            .element_selection_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        drop_target_background: this
-            .drop_target_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        drop_target_border: this
-            .drop_target_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ghost_element_background: this
-            .ghost_element_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ghost_element_hover: this
-            .ghost_element_hover
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ghost_element_active: this
-            .ghost_element_active
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ghost_element_selected: this
-            .ghost_element_selected
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        ghost_element_disabled: this
-            .ghost_element_disabled
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        text: this
-            .text
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        text_muted: this
-            .text_muted
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        text_placeholder: this
-            .text_placeholder
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        text_disabled: this
-            .text_disabled
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        text_accent: this
-            .text_accent
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        icon: this
-            .icon
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        icon_muted: this
-            .icon_muted
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        icon_disabled: this
-            .icon_disabled
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        icon_placeholder: this
-            .icon_placeholder
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        icon_accent: this
-            .icon_accent
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        debugger_accent: this
-            .debugger_accent
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        status_bar_background: this
-            .status_bar_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        title_bar_background: this
-            .title_bar_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        title_bar_inactive_background: this
-            .title_bar_inactive_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        toolbar_background: this
-            .toolbar_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        tab_bar_background: this
-            .tab_bar_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        tab_inactive_background: this
-            .tab_inactive_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        tab_active_background: this
-            .tab_active_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+        element_active: optional_color(&this.element_active),
+        element_selected: optional_color(&this.element_selected),
+        element_disabled: optional_color(&this.element_disabled),
+        element_selection_background: optional_color(&this.element_selection_background),
+        drop_target_background: optional_color(&this.drop_target_background),
+        drop_target_border: optional_color(&this.drop_target_border),
+        ghost_element_background: optional_color(&this.ghost_element_background),
+        ghost_element_hover: optional_color(&this.ghost_element_hover),
+        ghost_element_active: optional_color(&this.ghost_element_active),
+        ghost_element_selected: optional_color(&this.ghost_element_selected),
+        ghost_element_disabled: optional_color(&this.ghost_element_disabled),
+        text: optional_color(&this.text),
+        text_muted: optional_color(&this.text_muted),
+        text_placeholder: optional_color(&this.text_placeholder),
+        text_disabled: optional_color(&this.text_disabled),
+        text_accent: optional_color(&this.text_accent),
+        icon: optional_color(&this.icon),
+        icon_muted: optional_color(&this.icon_muted),
+        icon_disabled: optional_color(&this.icon_disabled),
+        icon_placeholder: optional_color(&this.icon_placeholder),
+        icon_accent: optional_color(&this.icon_accent),
+        debugger_accent: optional_color(&this.debugger_accent),
+        status_bar_background: optional_color(&this.status_bar_background),
+        title_bar_background: optional_color(&this.title_bar_background),
+        title_bar_inactive_background: optional_color(&this.title_bar_inactive_background),
+        toolbar_background: optional_color(&this.toolbar_background),
+        tab_bar_background: optional_color(&this.tab_bar_background),
+        tab_inactive_background: optional_color(&this.tab_inactive_background),
+        tab_active_background: optional_color(&this.tab_active_background),
         search_match_background,
         search_active_match_background,
         panel_background,
-        panel_focused_border: this
-            .panel_focused_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        panel_indent_guide: this
-            .panel_indent_guide
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        panel_indent_guide_hover: this
-            .panel_indent_guide_hover
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        panel_indent_guide_active: this
-            .panel_indent_guide_active
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        panel_overlay_background: this
-            .panel_overlay_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        panel_focused_border: optional_color(&this.panel_focused_border),
+        panel_indent_guide: optional_color(&this.panel_indent_guide),
+        panel_indent_guide_hover: optional_color(&this.panel_indent_guide_hover),
+        panel_indent_guide_active: optional_color(&this.panel_indent_guide_active),
+        panel_overlay_background: optional_color(&this.panel_overlay_background)
             .or(panel_background.map(ensure_opaque)),
-        panel_overlay_hover: this
-            .panel_overlay_hover
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or(panel_background
-                .zip(element_hover)
-                .map(|(panel_bg, hover_bg)| panel_bg.blend(hover_bg))
-                .map(ensure_opaque)),
-        pane_focused_border: this
-            .pane_focused_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        pane_group_border: this
-            .pane_group_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or(border),
+        panel_overlay_hover: optional_color(&this.panel_overlay_hover).or(panel_background
+            .zip(element_hover)
+            .map(|(panel_bg, hover_bg)| panel_bg.blend(hover_bg))
+            .map(ensure_opaque)),
+        pane_focused_border: optional_color(&this.pane_focused_border),
+        pane_group_border: optional_color(&this.pane_group_border).or(border),
         scrollbar_thumb_background,
         scrollbar_thumb_hover_background,
         scrollbar_thumb_active_background,
         scrollbar_thumb_border,
-        scrollbar_track_background: this
-            .scrollbar_track_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        scrollbar_track_border: this
-            .scrollbar_track_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        minimap_thumb_background: this
-            .minimap_thumb_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        scrollbar_track_background: optional_color(&this.scrollbar_track_background),
+        scrollbar_track_border: optional_color(&this.scrollbar_track_border),
+        minimap_thumb_background: optional_color(&this.minimap_thumb_background)
             .or(scrollbar_thumb_background.map(ensure_non_opaque)),
-        minimap_thumb_hover_background: this
-            .minimap_thumb_hover_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        minimap_thumb_hover_background: optional_color(&this.minimap_thumb_hover_background)
             .or(scrollbar_thumb_hover_background.map(ensure_non_opaque)),
-        minimap_thumb_active_background: this
-            .minimap_thumb_active_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        minimap_thumb_active_background: optional_color(&this.minimap_thumb_active_background)
             .or(scrollbar_thumb_active_background.map(ensure_non_opaque)),
-        minimap_thumb_border: this
-            .minimap_thumb_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or(scrollbar_thumb_border),
-        editor_foreground: this
-            .editor_foreground
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_code_lens_foreground: this
-            .editor_code_lens_foreground
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_background: this
-            .editor_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_gutter_background: this
-            .editor_gutter_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_subheader_background: this
-            .editor_subheader_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_active_line_background: this
-            .editor_active_line_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_highlighted_line_background: this
-            .editor_highlighted_line_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_debugger_active_line_background: this
-            .editor_debugger_active_line_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_line_number: this
-            .editor_line_number
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_hover_line_number: this
-            .editor_hover_line_number
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_active_line_number: this
-            .editor_active_line_number
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_invisible: this
-            .editor_invisible
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_wrap_guide: this
-            .editor_wrap_guide
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_active_wrap_guide: this
-            .editor_active_wrap_guide
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_indent_guide: this
-            .editor_indent_guide
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_indent_guide_active: this
-            .editor_indent_guide_active
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+        minimap_thumb_border: optional_color(&this.minimap_thumb_border).or(scrollbar_thumb_border),
+        editor_foreground: optional_color(&this.editor_foreground),
+        editor_code_lens_foreground: optional_color(&this.editor_code_lens_foreground),
+        editor_background: optional_color(&this.editor_background),
+        editor_gutter_background: optional_color(&this.editor_gutter_background),
+        editor_subheader_background: optional_color(&this.editor_subheader_background),
+        editor_active_line_background: optional_color(&this.editor_active_line_background),
+        editor_highlighted_line_background: optional_color(
+            &this.editor_highlighted_line_background,
+        ),
+        editor_debugger_active_line_background: optional_color(
+            &this.editor_debugger_active_line_background,
+        ),
+        editor_line_number: optional_color(&this.editor_line_number),
+        editor_hover_line_number: optional_color(&this.editor_hover_line_number),
+        editor_active_line_number: optional_color(&this.editor_active_line_number),
+        editor_invisible: optional_color(&this.editor_invisible),
+        editor_wrap_guide: optional_color(&this.editor_wrap_guide),
+        editor_active_wrap_guide: optional_color(&this.editor_active_wrap_guide),
+        editor_indent_guide: optional_color(&this.editor_indent_guide),
+        editor_indent_guide_active: optional_color(&this.editor_indent_guide_active),
         editor_document_highlight_read_background,
-        editor_document_highlight_write_background: this
-            .editor_document_highlight_write_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        editor_document_highlight_bracket_background: this
-            .editor_document_highlight_bracket_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or(editor_document_highlight_read_background),
-        editor_diff_hunk_added_background: this
-            .editor_diff_hunk_added_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        editor_document_highlight_write_background: optional_color(
+            &this.editor_document_highlight_write_background,
+        ),
+        editor_document_highlight_bracket_background: optional_color(
+            &this.editor_document_highlight_bracket_background,
+        )
+        .or(editor_document_highlight_read_background),
+        editor_diff_hunk_added_background: optional_color(&this.editor_diff_hunk_added_background)
             .or_else(|| version_control_added.map(|c| c.opacity(hunk_fill))),
-        editor_diff_hunk_added_hollow_background: this
-            .editor_diff_hunk_added_hollow_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or_else(|| version_control_added.map(|c| c.opacity(hunk_hollow_bg))),
-        editor_diff_hunk_added_hollow_border: this
-            .editor_diff_hunk_added_hollow_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or_else(|| version_control_added.map(|c| c.opacity(hunk_hollow_border))),
-        editor_diff_hunk_deleted_background: this
-            .editor_diff_hunk_deleted_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or_else(|| version_control_deleted.map(|c| c.opacity(hunk_fill))),
-        editor_diff_hunk_deleted_hollow_background: this
-            .editor_diff_hunk_deleted_hollow_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or_else(|| version_control_deleted.map(|c| c.opacity(hunk_hollow_bg))),
-        editor_diff_hunk_deleted_hollow_border: this
-            .editor_diff_hunk_deleted_hollow_border
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
-            .or_else(|| version_control_deleted.map(|c| c.opacity(hunk_hollow_border))),
-        terminal_background: this
-            .terminal_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_background: this
-            .terminal_ansi_background
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_foreground: this
-            .terminal_foreground
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_bright_foreground: this
-            .terminal_bright_foreground
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_dim_foreground: this
-            .terminal_dim_foreground
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_black: this
-            .terminal_ansi_black
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_black: this
-            .terminal_ansi_bright_black
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_black: this
-            .terminal_ansi_dim_black
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_red: this
-            .terminal_ansi_red
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_red: this
-            .terminal_ansi_bright_red
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_red: this
-            .terminal_ansi_dim_red
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_green: this
-            .terminal_ansi_green
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_green: this
-            .terminal_ansi_bright_green
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_green: this
-            .terminal_ansi_dim_green
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_yellow: this
-            .terminal_ansi_yellow
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_yellow: this
-            .terminal_ansi_bright_yellow
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_yellow: this
-            .terminal_ansi_dim_yellow
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_blue: this
-            .terminal_ansi_blue
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_blue: this
-            .terminal_ansi_bright_blue
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_blue: this
-            .terminal_ansi_dim_blue
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_magenta: this
-            .terminal_ansi_magenta
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_magenta: this
-            .terminal_ansi_bright_magenta
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_magenta: this
-            .terminal_ansi_dim_magenta
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_cyan: this
-            .terminal_ansi_cyan
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_cyan: this
-            .terminal_ansi_bright_cyan
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_cyan: this
-            .terminal_ansi_dim_cyan
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_white: this
-            .terminal_ansi_white
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_bright_white: this
-            .terminal_ansi_bright_white
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        terminal_ansi_dim_white: this
-            .terminal_ansi_dim_white
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        link_text_hover: this
-            .link_text_hover
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+        editor_diff_hunk_added_hollow_background: optional_color(
+            &this.editor_diff_hunk_added_hollow_background,
+        )
+        .or_else(|| version_control_added.map(|c| c.opacity(hunk_hollow_bg))),
+        editor_diff_hunk_added_hollow_border: optional_color(
+            &this.editor_diff_hunk_added_hollow_border,
+        )
+        .or_else(|| version_control_added.map(|c| c.opacity(hunk_hollow_border))),
+        editor_diff_hunk_deleted_background: optional_color(
+            &this.editor_diff_hunk_deleted_background,
+        )
+        .or_else(|| version_control_deleted.map(|c| c.opacity(hunk_fill))),
+        editor_diff_hunk_deleted_hollow_background: optional_color(
+            &this.editor_diff_hunk_deleted_hollow_background,
+        )
+        .or_else(|| version_control_deleted.map(|c| c.opacity(hunk_hollow_bg))),
+        editor_diff_hunk_deleted_hollow_border: optional_color(
+            &this.editor_diff_hunk_deleted_hollow_border,
+        )
+        .or_else(|| version_control_deleted.map(|c| c.opacity(hunk_hollow_border))),
+        terminal_background: optional_color(&this.terminal_background),
+        terminal_ansi_background: optional_color(&this.terminal_ansi_background),
+        terminal_foreground: optional_color(&this.terminal_foreground),
+        terminal_bright_foreground: optional_color(&this.terminal_bright_foreground),
+        terminal_dim_foreground: optional_color(&this.terminal_dim_foreground),
+        terminal_ansi_black: optional_color(&this.terminal_ansi_black),
+        terminal_ansi_bright_black: optional_color(&this.terminal_ansi_bright_black),
+        terminal_ansi_dim_black: optional_color(&this.terminal_ansi_dim_black),
+        terminal_ansi_red: optional_color(&this.terminal_ansi_red),
+        terminal_ansi_bright_red: optional_color(&this.terminal_ansi_bright_red),
+        terminal_ansi_dim_red: optional_color(&this.terminal_ansi_dim_red),
+        terminal_ansi_green: optional_color(&this.terminal_ansi_green),
+        terminal_ansi_bright_green: optional_color(&this.terminal_ansi_bright_green),
+        terminal_ansi_dim_green: optional_color(&this.terminal_ansi_dim_green),
+        terminal_ansi_yellow: optional_color(&this.terminal_ansi_yellow),
+        terminal_ansi_bright_yellow: optional_color(&this.terminal_ansi_bright_yellow),
+        terminal_ansi_dim_yellow: optional_color(&this.terminal_ansi_dim_yellow),
+        terminal_ansi_blue: optional_color(&this.terminal_ansi_blue),
+        terminal_ansi_bright_blue: optional_color(&this.terminal_ansi_bright_blue),
+        terminal_ansi_dim_blue: optional_color(&this.terminal_ansi_dim_blue),
+        terminal_ansi_magenta: optional_color(&this.terminal_ansi_magenta),
+        terminal_ansi_bright_magenta: optional_color(&this.terminal_ansi_bright_magenta),
+        terminal_ansi_dim_magenta: optional_color(&this.terminal_ansi_dim_magenta),
+        terminal_ansi_cyan: optional_color(&this.terminal_ansi_cyan),
+        terminal_ansi_bright_cyan: optional_color(&this.terminal_ansi_bright_cyan),
+        terminal_ansi_dim_cyan: optional_color(&this.terminal_ansi_dim_cyan),
+        terminal_ansi_white: optional_color(&this.terminal_ansi_white),
+        terminal_ansi_bright_white: optional_color(&this.terminal_ansi_bright_white),
+        terminal_ansi_dim_white: optional_color(&this.terminal_ansi_dim_white),
+        link_text_hover: optional_color(&this.link_text_hover),
         version_control_added,
         version_control_deleted,
-        version_control_modified: this
-            .version_control_modified
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        version_control_modified: optional_color(&this.version_control_modified)
             .or(status_colors.modified),
-        version_control_renamed: this
-            .version_control_renamed
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        version_control_renamed: optional_color(&this.version_control_renamed)
             .or(status_colors.modified),
-        version_control_conflict: this
-            .version_control_conflict
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        version_control_conflict: optional_color(&this.version_control_conflict)
             .or(status_colors.ignored),
-        version_control_ignored: this
-            .version_control_ignored
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok())
+        version_control_ignored: optional_color(&this.version_control_ignored)
             .or(status_colors.ignored),
-        version_control_word_added: this
-            .version_control_word_added
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
-        version_control_word_deleted: this
-            .version_control_word_deleted
-            .as_ref()
-            .and_then(|color| try_parse_color(color).ok()),
+        version_control_word_added: optional_color(&this.version_control_word_added),
+        version_control_word_deleted: optional_color(&this.version_control_word_deleted),
         #[allow(deprecated)]
         version_control_conflict_marker_ours: this
             .version_control_conflict_marker_ours
@@ -822,19 +329,10 @@ fn ensure_opaque(color: Hsla) -> Hsla {
     Hsla { a: 1.0, ..color }
 }
 
-fn try_parse_color(color: &str) -> anyhow::Result<Hsla> {
-    let rgba = gpui::Rgba::try_from(color)?;
-    let rgba = palette::rgb::Srgba::from_components((rgba.r, rgba.g, rgba.b, rgba.a));
-    let hsla = palette::Hsla::from_color(rgba);
-
-    let hsla = gpui::hsla(
-        hsla.hue.into_positive_degrees() / 360.,
-        hsla.saturation,
-        hsla.lightness,
-        hsla.alpha,
-    );
-
-    Ok(hsla)
+fn optional_color(value: &Option<settings::ThemeColor>) -> Option<Hsla> {
+    value
+        .as_deref()
+        .and_then(|color| try_parse_color(color).ok())
 }
 
 #[cfg(test)]

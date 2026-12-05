@@ -16,6 +16,47 @@ const DEFAULT_STRING: String = String::new();
 /// to avoid the "NO DEFAULT" case.
 const DEFAULT_EMPTY_STRING: Option<&String> = Some(&DEFAULT_STRING);
 
+macro_rules! settings_field {
+    ($path:literal, $($first:ident).+ $(=> $($next:ident).+)* $(,)?) => {
+        SettingField {
+            json_path: Some($path),
+            pick: |settings| settings.$($first).+ $(.as_ref()?.$($next).+)*.as_ref(),
+            write: |settings, value, _| {
+                settings.$($first).+ $(.get_or_insert_default().$($next).+)* = value;
+            },
+        }
+    };
+}
+
+macro_rules! language_field {
+    ($path:literal, $field:ident) => {
+        SettingField {
+            json_path: Some($path),
+            pick: |settings| language_settings_field(settings, |language| language.$field.as_ref()),
+            write: |settings, value, _| {
+                language_settings_field_mut(settings, value, |language, value| {
+                    language.$field = value
+                })
+            },
+        }
+    };
+}
+
+fn setting(
+    title: &'static str,
+    description: &'static str,
+    field: impl super::AnySettingField + 'static,
+    files: super::FileMask,
+) -> SettingsPageItem {
+    SettingsPageItem::SettingItem(SettingItem {
+        title,
+        description,
+        field: Box::new(field),
+        metadata: None,
+        files,
+    })
+}
+
 macro_rules! concat_sections {
     (@vec, $($arr:expr),+ $(,)?) => {{
         let total_len = 0_usize $(+ $arr.len())+;
@@ -69,39 +110,22 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
 }
 
 fn developer_page() -> SettingsPage {
-    let mut items: Vec<SettingsPageItem> = Vec::new();
-
-    items.push(SettingsPageItem::SectionHeader(n!("Instrumentation")));
-    items.push(SettingsPageItem::SettingItem(SettingItem {
-        title: n!("Performance Profiler"),
-        description: n!(
-            "Collect timing data for foreground and background executor tasks so they can be inspected via `wu: open performance profiler`. May lead to increased memory usage."
-        ),
-        field: Box::new(SettingField {
-            json_path: Some("instrumentation.performance_profiler.enabled"),
-            pick: |settings_content| {
-                settings_content
-                    .instrumentation
-                    .as_ref()
-                    .and_then(|i| i.performance_profiler.as_ref())
-                    .and_then(|p| p.enabled.as_ref())
-            },
-            write: |settings_content, value, _| {
-                settings_content
-                    .instrumentation
-                    .get_or_insert_default()
-                    .performance_profiler
-                    .get_or_insert_default()
-                    .enabled = value;
-            },
-        }),
-        metadata: None,
-        files: USER,
-    }));
-
     SettingsPage {
         title: n!("Developer"),
-        items: items.into_boxed_slice(),
+        items: Box::new([
+            SettingsPageItem::SectionHeader(n!("Instrumentation")),
+            setting(
+                n!("Performance Profiler"),
+                n!(
+                    "Collect timing data for foreground and background executor tasks so they can be inspected via `wu: open performance profiler`. May lead to increased memory usage."
+                ),
+                settings_field!(
+                    "instrumentation.performance_profiler.enabled",
+                    instrumentation => performance_profiler => enabled
+                ),
+                USER,
+            ),
+        ]),
     }
 }
 
@@ -109,113 +133,55 @@ fn general_page(cx: &App) -> SettingsPage {
     fn general_settings_section(_cx: &App) -> Vec<SettingsPageItem> {
         vec![
             SettingsPageItem::SectionHeader(n!("General Settings")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Accessible Mode"),
-                description: n!(
+            setting(
+                n!("Accessible Mode"),
+                n!(
                     "Optimize Wu's interface for assistive technology such as screen readers. When enabled, otherwise-collapsed controls stay expanded and keyboard-reachable."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("accessible_mode"),
-                    pick: |settings_content| settings_content.workspace.accessible_mode.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.accessible_mode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("When Closing With No Tabs"),
-                description: n!(
-                    "What to do when using the 'close active item' action with no tabs."
+                settings_field!("accessible_mode", workspace.accessible_mode),
+                USER,
+            ),
+            setting(
+                n!("When Closing With No Tabs"),
+                n!("What to do when using the 'close active item' action with no tabs."),
+                settings_field!(
+                    "when_closing_with_no_tabs",
+                    workspace.when_closing_with_no_tabs
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("when_closing_with_no_tabs"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .when_closing_with_no_tabs
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.when_closing_with_no_tabs = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("On Last Window Closed"),
-                description: n!("What to do when the last window is closed."),
-                field: Box::new(SettingField {
-                    json_path: Some("on_last_window_closed"),
-                    pick: |settings_content| {
-                        settings_content.workspace.on_last_window_closed.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.on_last_window_closed = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Use System Path Prompts"),
-                description: n!("Use native OS dialogs for 'Open' and 'Save As'."),
-                field: Box::new(SettingField {
-                    json_path: Some("use_system_path_prompts"),
-                    pick: |settings_content| {
-                        settings_content.workspace.use_system_path_prompts.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.use_system_path_prompts = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Use System Prompts"),
-                description: n!("Use native OS dialogs for confirmations."),
-                field: Box::new(SettingField {
-                    json_path: Some("use_system_prompts"),
-                    pick: |settings_content| settings_content.workspace.use_system_prompts.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.use_system_prompts = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Redact Private Values"),
-                description: n!("Hide the values of variables in private files."),
-                field: Box::new(SettingField {
-                    json_path: Some("redact_private_values"),
-                    pick: |settings_content| settings_content.editor.redact_private_values.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.redact_private_values = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                USER,
+            ),
+            setting(
+                n!("On Last Window Closed"),
+                n!("What to do when the last window is closed."),
+                settings_field!("on_last_window_closed", workspace.on_last_window_closed),
+                USER,
+            ),
+            setting(
+                n!("Use System Path Prompts"),
+                n!("Use native OS dialogs for 'Open' and 'Save As'."),
+                settings_field!("use_system_path_prompts", workspace.use_system_path_prompts),
+                USER,
+            ),
+            setting(
+                n!("Use System Prompts"),
+                n!("Use native OS dialogs for confirmations."),
+                settings_field!("use_system_prompts", workspace.use_system_prompts),
+                USER,
+            ),
+            setting(
+                n!("Redact Private Values"),
+                n!("Hide the values of variables in private files."),
+                settings_field!("redact_private_values", editor.redact_private_values),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Private Files"),
                 description: n!(
                     "Globs to match against file paths to determine if a file is private."
                 ),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("private_files"),
-                        pick: |settings_content| {
-                            settings_content.project.worktree.private_files.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.project.worktree.private_files = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("private_files", project.worktree.private_files)
+                        .unimplemented(),
                 ),
                 metadata: None,
                 files: USER,
@@ -223,49 +189,29 @@ fn general_page(cx: &App) -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("CLI Default Open Behavior"),
                 description: n!("How `wu <path>` opens directories when no flag is specified."),
-                field: Box::new(SettingField {
-                    json_path: Some("cli_default_open_behavior"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .cli_default_open_behavior
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.cli_default_open_behavior = value;
-                    },
-                }),
+                field: Box::new(settings_field!(
+                    "cli_default_open_behavior",
+                    workspace.cli_default_open_behavior
+                )),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
                 })),
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Reveal If Open"),
-                description: n!("When enabled, Wu will prefer already-open buffers."),
-                field: Box::new(SettingField {
-                    json_path: Some("reveal_if_open"),
-                    pick: |settings_content| settings_content.workspace.reveal_if_open.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.reveal_if_open = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Reveal If Open"),
+                n!("When enabled, Wu will prefer already-open buffers."),
+                settings_field!("reveal_if_open", workspace.reveal_if_open),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Default Open Behavior"),
                 description: n!("How projects open from the UI by default."),
-                field: Box::new(SettingField {
-                    json_path: Some("default_open_behavior"),
-                    pick: |settings_content| {
-                        settings_content.workspace.default_open_behavior.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.default_open_behavior = value;
-                    },
-                }),
+                field: Box::new(settings_field!(
+                    "default_open_behavior",
+                    workspace.default_open_behavior
+                )),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -277,69 +223,32 @@ fn general_page(cx: &App) -> SettingsPage {
     fn security_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("Security")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Trust All Projects By Default"),
-                description: n!(
+            setting(
+                n!("Trust All Projects By Default"),
+                n!(
                     "When opening Wu, avoid Restricted Mode by auto-trusting all projects, enabling use of all features without having to give permission to each new project."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("session.trust_all_projects"),
-                    pick: |settings_content| {
-                        settings_content
-                            .session
-                            .as_ref()
-                            .and_then(|session| session.trust_all_worktrees.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .session
-                            .get_or_insert_default()
-                            .trust_all_worktrees = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("session.trust_all_projects", session => trust_all_worktrees),
+                USER,
+            ),
         ]
     }
 
     fn workspace_restoration_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Workspace Restoration")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Restore Unsaved Buffers"),
-                description: n!("Whether or not to restore unsaved buffers on restart."),
-                field: Box::new(SettingField {
-                    json_path: Some("session.restore_unsaved_buffers"),
-                    pick: |settings_content| {
-                        settings_content
-                            .session
-                            .as_ref()
-                            .and_then(|session| session.restore_unsaved_buffers.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .session
-                            .get_or_insert_default()
-                            .restore_unsaved_buffers = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Restore On Startup"),
-                description: n!("What to restore from the previous session when opening Wu."),
-                field: Box::new(SettingField {
-                    json_path: Some("restore_on_startup"),
-                    pick: |settings_content| settings_content.workspace.restore_on_startup.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.restore_on_startup = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Restore Unsaved Buffers"),
+                n!("Whether or not to restore unsaved buffers on restart."),
+                settings_field!("session.restore_unsaved_buffers", session => restore_unsaved_buffers),
+                USER,
+            ),
+            setting(
+                n!("Restore On Startup"),
+                n!("What to restore from the previous session when opening Wu."),
+                settings_field!("restore_on_startup", workspace.restore_on_startup),
+                USER,
+            ),
         ]
     }
 
@@ -368,40 +277,24 @@ fn general_page(cx: &App) -> SettingsPage {
     fn auto_update_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("Auto Update")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Update"),
-                description: n!("Whether or not to automatically check for updates."),
-                field: Box::new(SettingField {
-                    json_path: Some("auto_update"),
-                    pick: |settings_content| settings_content.auto_update.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.auto_update = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Auto Update"),
+                n!("Whether or not to automatically check for updates."),
+                settings_field!("auto_update", auto_update),
+                USER,
+            ),
         ]
     }
 
     fn extensions_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("Extensions")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Suggest Extensions"),
-                description: n!(
-                    "Whether to suggest installing extensions based on the files you open."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("suggest_extensions"),
-                    pick: |settings_content| settings_content.extension.suggest_extensions.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.extension.suggest_extensions = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Suggest Extensions"),
+                n!("Whether to suggest installing extensions based on the files you open."),
+                settings_field!("suggest_extensions", extension.suggest_extensions),
+                USER,
+            ),
         ]
     }
 
@@ -429,13 +322,7 @@ fn appearance_page() -> SettingsPage {
                 description: n!(
                     "The language of Wu's menus, panels and settings. Some parts update after you reopen them or restart Wu."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("ui_language"),
-                    pick: |settings_content| settings_content.theme.ui_language.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.ui_language = value;
-                    },
-                }),
+                field: Box::new(settings_field!("ui_language", theme.ui_language)),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -820,45 +707,24 @@ fn appearance_page() -> SettingsPage {
     fn buffer_font_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader(n!("Buffer Font")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Font Family"),
-                description: n!("Font family for editor text."),
-                field: Box::new(SettingField {
-                    json_path: Some("buffer_font_family"),
-                    pick: |settings_content| settings_content.theme.buffer_font_family.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.buffer_font_family = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Font Size"),
-                description: n!("Font size for editor text."),
-                field: Box::new(SettingField {
-                    json_path: Some("buffer_font_size"),
-                    pick: |settings_content| settings_content.theme.buffer_font_size.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.buffer_font_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Font Weight"),
-                description: n!("Font weight for editor text (100-900)."),
-                field: Box::new(SettingField {
-                    json_path: Some("buffer_font_weight"),
-                    pick: |settings_content| settings_content.theme.buffer_font_weight.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.buffer_font_weight = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Font Family"),
+                n!("Font family for editor text."),
+                settings_field!("buffer_font_family", theme.buffer_font_family),
+                USER,
+            ),
+            setting(
+                n!("Font Size"),
+                n!("Font size for editor text."),
+                settings_field!("buffer_font_size", theme.buffer_font_size),
+                USER,
+            ),
+            setting(
+                n!("Font Weight"),
+                n!("Font weight for editor text (100-900)."),
+                settings_field!("buffer_font_weight", theme.buffer_font_weight),
+                USER,
+            ),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
                     files: USER,
@@ -955,16 +821,8 @@ fn appearance_page() -> SettingsPage {
                 title: n!("Font Features"),
                 description: n!("The OpenType features to enable for rendering in text buffers."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("buffer_font_features"),
-                        pick: |settings_content| {
-                            settings_content.theme.buffer_font_features.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.theme.buffer_font_features = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("buffer_font_features", theme.buffer_font_features)
+                        .unimplemented(),
                 ),
                 metadata: None,
             }),
@@ -973,16 +831,8 @@ fn appearance_page() -> SettingsPage {
                 title: n!("Font Fallbacks"),
                 description: n!("The font fallbacks to use for rendering in text buffers."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("buffer_font_fallbacks"),
-                        pick: |settings_content| {
-                            settings_content.theme.buffer_font_fallbacks.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.theme.buffer_font_fallbacks = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("buffer_font_fallbacks", theme.buffer_font_fallbacks)
+                        .unimplemented(),
                 ),
                 metadata: None,
             }),
@@ -992,58 +842,30 @@ fn appearance_page() -> SettingsPage {
     fn ui_font_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader(n!("UI Font")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Font Family"),
-                description: n!("Font family for UI elements."),
-                field: Box::new(SettingField {
-                    json_path: Some("ui_font_family"),
-                    pick: |settings_content| settings_content.theme.ui_font_family.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.ui_font_family = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Font Size"),
-                description: n!("Font size for UI elements."),
-                field: Box::new(SettingField {
-                    json_path: Some("ui_font_size"),
-                    pick: |settings_content| settings_content.theme.ui_font_size.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.ui_font_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Font Weight"),
-                description: n!("Font weight for UI elements (100-900)."),
-                field: Box::new(SettingField {
-                    json_path: Some("ui_font_weight"),
-                    pick: |settings_content| settings_content.theme.ui_font_weight.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.ui_font_weight = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Font Family"),
+                n!("Font family for UI elements."),
+                settings_field!("ui_font_family", theme.ui_font_family),
+                USER,
+            ),
+            setting(
+                n!("Font Size"),
+                n!("Font size for UI elements."),
+                settings_field!("ui_font_size", theme.ui_font_size),
+                USER,
+            ),
+            setting(
+                n!("Font Weight"),
+                n!("Font weight for UI elements (100-900)."),
+                settings_field!("ui_font_weight", theme.ui_font_weight),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: n!("Font Features"),
                 description: n!("The OpenType features to enable for rendering in UI elements."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("ui_font_features"),
-                        pick: |settings_content| settings_content.theme.ui_font_features.as_ref(),
-                        write: |settings_content, value, _| {
-                            settings_content.theme.ui_font_features = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("ui_font_features", theme.ui_font_features).unimplemented(),
                 ),
                 metadata: None,
             }),
@@ -1052,14 +874,7 @@ fn appearance_page() -> SettingsPage {
                 title: n!("Font Fallbacks"),
                 description: n!("The font fallbacks to use for rendering in the UI."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("ui_font_fallbacks"),
-                        pick: |settings_content| settings_content.theme.ui_font_fallbacks.as_ref(),
-                        write: |settings_content, value, _| {
-                            settings_content.theme.ui_font_fallbacks = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("ui_font_fallbacks", theme.ui_font_fallbacks).unimplemented(),
                 ),
                 metadata: None,
             }),
@@ -1150,293 +965,139 @@ fn appearance_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Heading Font Weight"),
-                description: n!(
+            setting(
+                n!("Heading Font Weight"),
+                n!(
                     "Font weight for headings in the markdown preview, in CSS units from 100 to 900."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("markdown_preview.heading_font_weight"),
-                    pick: |settings_content| {
-                        settings_content
-                            .markdown_preview
-                            .as_ref()?
-                            .heading_font_weight
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .markdown_preview
-                            .get_or_insert_default()
-                            .heading_font_weight = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("markdown_preview.heading_font_weight", markdown_preview => heading_font_weight),
+                USER,
+            ),
         ]
     }
 
     fn text_rendering_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Text Rendering")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Text Rendering Mode"),
-                description: n!("The text rendering mode to use."),
-                field: Box::new(SettingField {
-                    json_path: Some("text_rendering_mode"),
-                    pick: |settings_content| {
-                        settings_content.workspace.text_rendering_mode.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.text_rendering_mode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Display P3"),
-                description: n!("(macOS only) render windows using the Display P3 color space."),
-                field: Box::new(SettingField {
-                    json_path: Some("use_display_p3"),
-                    pick: |settings_content| settings_content.workspace.use_display_p3.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.use_display_p3 = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Text Rendering Mode"),
+                n!("The text rendering mode to use."),
+                settings_field!("text_rendering_mode", workspace.text_rendering_mode),
+                USER,
+            ),
+            setting(
+                n!("Display P3"),
+                n!("(macOS only) render windows using the Display P3 color space."),
+                settings_field!("use_display_p3", workspace.use_display_p3),
+                USER,
+            ),
         ]
     }
 
     fn cursor_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader(n!("Cursor")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Multi Cursor Modifier"),
-                description: n!("Modifier key for adding multiple cursors."),
-                field: Box::new(SettingField {
-                    json_path: Some("multi_cursor_modifier"),
-                    pick: |settings_content| settings_content.editor.multi_cursor_modifier.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.multi_cursor_modifier = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Cursor Blink"),
-                description: n!("Whether the cursor blinks in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("cursor_blink"),
-                    pick: |settings_content| settings_content.editor.cursor_blink.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.cursor_blink = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Cursor Animation"),
-                description: n!(
-                    "Whether the cursor smoothly animates when moving around the editor."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("cursor_animation.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .cursor_animation
-                            .as_ref()?
-                            .enabled
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .cursor_animation
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Cursor Shape"),
-                description: n!("Cursor shape for the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("cursor_shape"),
-                    pick: |settings_content| settings_content.editor.cursor_shape.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.cursor_shape = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hide Mouse"),
-                description: n!("When to hide the mouse cursor."),
-                field: Box::new(SettingField {
-                    json_path: Some("hide_mouse"),
-                    pick: |settings_content| settings_content.hide_mouse.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.hide_mouse = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Reduce Motion"),
-                description: n!(
+            setting(
+                n!("Multi Cursor Modifier"),
+                n!("Modifier key for adding multiple cursors."),
+                settings_field!("multi_cursor_modifier", editor.multi_cursor_modifier),
+                USER,
+            ),
+            setting(
+                n!("Cursor Blink"),
+                n!("Whether the cursor blinks in the editor."),
+                settings_field!("cursor_blink", editor.cursor_blink),
+                USER,
+            ),
+            setting(
+                n!("Cursor Animation"),
+                n!("Whether the cursor smoothly animates when moving around the editor."),
+                settings_field!("cursor_animation.enabled", editor.cursor_animation => enabled),
+                USER,
+            ),
+            setting(
+                n!("Cursor Shape"),
+                n!("Cursor shape for the editor."),
+                settings_field!("cursor_shape", editor.cursor_shape),
+                USER,
+            ),
+            setting(
+                n!("Hide Mouse"),
+                n!("When to hide the mouse cursor."),
+                settings_field!("hide_mouse", hide_mouse),
+                USER,
+            ),
+            setting(
+                n!("Reduce Motion"),
+                n!(
                     "Whether to reduce non-essential motion, such as loading spinners, by rendering them in a static state."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("reduce_motion"),
-                    pick: |settings_content| settings_content.reduce_motion.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.reduce_motion = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("reduce_motion", reduce_motion),
+                USER,
+            ),
         ]
     }
 
     fn highlighting_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader(n!("Highlighting")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Unnecessary Code Fade"),
-                description: n!("How much to fade out unused code (0.0 - 0.9)."),
-                field: Box::new(SettingField {
-                    json_path: Some("unnecessary_code_fade"),
-                    pick: |settings_content| settings_content.theme.unnecessary_code_fade.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.theme.unnecessary_code_fade = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Current Line Highlight"),
-                description: n!("How to highlight the current line."),
-                field: Box::new(SettingField {
-                    json_path: Some("current_line_highlight"),
-                    pick: |settings_content| {
-                        settings_content.editor.current_line_highlight.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.current_line_highlight = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Selection Highlight"),
-                description: n!("Highlight all occurrences of selected text."),
-                field: Box::new(SettingField {
-                    json_path: Some("selection_highlight"),
-                    pick: |settings_content| settings_content.editor.selection_highlight.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.selection_highlight = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Rounded Selection"),
-                description: n!("Whether the text selection should have rounded corners."),
-                field: Box::new(SettingField {
-                    json_path: Some("rounded_selection"),
-                    pick: |settings_content| settings_content.editor.rounded_selection.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.rounded_selection = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Minimum Contrast For Highlights"),
-                description: n!(
+            setting(
+                n!("Unnecessary Code Fade"),
+                n!("How much to fade out unused code (0.0 - 0.9)."),
+                settings_field!("unnecessary_code_fade", theme.unnecessary_code_fade),
+                USER,
+            ),
+            setting(
+                n!("Current Line Highlight"),
+                n!("How to highlight the current line."),
+                settings_field!("current_line_highlight", editor.current_line_highlight),
+                USER,
+            ),
+            setting(
+                n!("Selection Highlight"),
+                n!("Highlight all occurrences of selected text."),
+                settings_field!("selection_highlight", editor.selection_highlight),
+                USER,
+            ),
+            setting(
+                n!("Rounded Selection"),
+                n!("Whether the text selection should have rounded corners."),
+                settings_field!("rounded_selection", editor.rounded_selection),
+                USER,
+            ),
+            setting(
+                n!("Minimum Contrast For Highlights"),
+                n!(
                     "The minimum APCA perceptual contrast to maintain when rendering text over highlight backgrounds."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("minimum_contrast_for_highlights"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .minimum_contrast_for_highlights
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.minimum_contrast_for_highlights = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!(
+                    "minimum_contrast_for_highlights",
+                    editor.minimum_contrast_for_highlights
+                ),
+                USER,
+            ),
         ]
     }
 
     fn guides_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Guides")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Wrap Guides"),
-                description: n!("Show wrap guides (vertical rulers)."),
-                field: Box::new(SettingField {
-                    json_path: Some("show_wrap_guides"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .show_wrap_guides
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .show_wrap_guides = value;
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+            setting(
+                n!("Show Wrap Guides"),
+                n!("Show wrap guides (vertical rulers)."),
+                settings_field!(
+                    "show_wrap_guides",
+                    project.all_languages.defaults.show_wrap_guides
+                ),
+                USER | PROJECT,
+            ),
             // todo(settings_ui): This needs a custom component
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Wrap Guides"),
                 description: n!("Character counts at which to show wrap guides."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("wrap_guides"),
-                        pick: |settings_content| {
-                            settings_content
-                                .project
-                                .all_languages
-                                .defaults
-                                .wrap_guides
-                                .as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.project.all_languages.defaults.wrap_guides = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("wrap_guides", project.all_languages.defaults.wrap_guides)
+                        .unimplemented(),
                 ),
                 metadata: None,
                 files: USER | PROJECT,
@@ -1494,13 +1155,7 @@ fn keymap_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Base Keymap"),
                 description: n!("The name of a base set of key bindings to use."),
-                field: Box::new(SettingField {
-                    json_path: Some("base_keymap"),
-                    pick: |settings_content| settings_content.base_keymap.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.base_keymap = value;
-                    },
-                }),
+                field: Box::new(settings_field!("base_keymap", base_keymap)),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -1622,51 +1277,27 @@ fn editor_page() -> SettingsPage {
     fn multibuffer_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader(n!("Multibuffer")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Double Click In Multibuffer"),
-                description: n!(
-                    "What to do when multibuffer is double-clicked in some of its excerpts."
+            setting(
+                n!("Double Click In Multibuffer"),
+                n!("What to do when multibuffer is double-clicked in some of its excerpts."),
+                settings_field!(
+                    "double_click_in_multibuffer",
+                    editor.double_click_in_multibuffer
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("double_click_in_multibuffer"),
-                    pick: |settings_content| {
-                        settings_content.editor.double_click_in_multibuffer.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.double_click_in_multibuffer = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Expand Excerpt Lines"),
-                description: n!("How many lines to expand the multibuffer excerpts by default."),
-                field: Box::new(SettingField {
-                    json_path: Some("expand_excerpt_lines"),
-                    pick: |settings_content| settings_content.editor.expand_excerpt_lines.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.expand_excerpt_lines = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Excerpt Context Lines"),
-                description: n!(
-                    "How many lines of context to provide in multibuffer excerpts by default."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("excerpt_context_lines"),
-                    pick: |settings_content| settings_content.editor.excerpt_context_lines.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.excerpt_context_lines = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                USER,
+            ),
+            setting(
+                n!("Expand Excerpt Lines"),
+                n!("How many lines to expand the multibuffer excerpts by default."),
+                settings_field!("expand_excerpt_lines", editor.expand_excerpt_lines),
+                USER,
+            ),
+            setting(
+                n!("Excerpt Context Lines"),
+                n!("How many lines of context to provide in multibuffer excerpts by default."),
+                settings_field!("excerpt_context_lines", editor.excerpt_context_lines),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Expand Outlines With Depth"),
                 description: n!("Default depth to expand outline items in the current file."),
@@ -1690,507 +1321,218 @@ fn editor_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Diff View Style"),
-                description: n!("How to display diffs in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("diff_view_style"),
-                    pick: |settings_content| settings_content.editor.diff_view_style.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.diff_view_style = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Minimum Split Diff Width"),
-                description: n!(
+            setting(
+                n!("Diff View Style"),
+                n!("How to display diffs in the editor."),
+                settings_field!("diff_view_style", editor.diff_view_style),
+                USER,
+            ),
+            setting(
+                n!("Minimum Split Diff Width"),
+                n!(
                     "The minimum width (in columns) at which the split diff view is used. When the editor is narrower, the diff view automatically switches to unified mode. Set to 0 to disable."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("minimum_split_diff_width"),
-                    pick: |settings_content| {
-                        settings_content.editor.minimum_split_diff_width.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.minimum_split_diff_width = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("minimum_split_diff_width", editor.minimum_split_diff_width),
+                USER,
+            ),
         ]
     }
 
     fn scrolling_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader(n!("Scrolling")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Scroll Beyond Last Line"),
-                description: n!("Whether the editor will scroll beyond the last line."),
-                field: Box::new(SettingField {
-                    json_path: Some("scroll_beyond_last_line"),
-                    pick: |settings_content| {
-                        settings_content.editor.scroll_beyond_last_line.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.scroll_beyond_last_line = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Vertical Scroll Margin"),
-                description: n!(
-                    "The number of lines to keep above/below the cursor when auto-scrolling."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("vertical_scroll_margin"),
-                    pick: |settings_content| {
-                        settings_content.editor.vertical_scroll_margin.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.vertical_scroll_margin = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Horizontal Scroll Margin"),
-                description: n!(
+            setting(
+                n!("Scroll Beyond Last Line"),
+                n!("Whether the editor will scroll beyond the last line."),
+                settings_field!("scroll_beyond_last_line", editor.scroll_beyond_last_line),
+                USER,
+            ),
+            setting(
+                n!("Vertical Scroll Margin"),
+                n!("The number of lines to keep above/below the cursor when auto-scrolling."),
+                settings_field!("vertical_scroll_margin", editor.vertical_scroll_margin),
+                USER,
+            ),
+            setting(
+                n!("Horizontal Scroll Margin"),
+                n!(
                     "The number of characters to keep on either side when scrolling with the mouse."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("horizontal_scroll_margin"),
-                    pick: |settings_content| {
-                        settings_content.editor.horizontal_scroll_margin.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.horizontal_scroll_margin = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Scroll Sensitivity"),
-                description: n!(
-                    "Scroll sensitivity multiplier for both horizontal and vertical scrolling."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("scroll_sensitivity"),
-                    pick: |settings_content| settings_content.editor.scroll_sensitivity.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.scroll_sensitivity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Mouse Wheel Zoom"),
-                description: n!(
+                settings_field!("horizontal_scroll_margin", editor.horizontal_scroll_margin),
+                USER,
+            ),
+            setting(
+                n!("Scroll Sensitivity"),
+                n!("Scroll sensitivity multiplier for both horizontal and vertical scrolling."),
+                settings_field!("scroll_sensitivity", editor.scroll_sensitivity),
+                USER,
+            ),
+            setting(
+                n!("Mouse Wheel Zoom"),
+                n!(
                     "Whether to zoom the editor font size with the mouse wheel while holding the primary modifier key."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("mouse_wheel_zoom"),
-                    pick: |settings_content| settings_content.editor.mouse_wheel_zoom.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.mouse_wheel_zoom = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Fast Scroll Sensitivity"),
-                description: n!(
+                settings_field!("mouse_wheel_zoom", editor.mouse_wheel_zoom),
+                USER,
+            ),
+            setting(
+                n!("Fast Scroll Sensitivity"),
+                n!(
                     "Fast scroll sensitivity multiplier for both horizontal and vertical scrolling."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("fast_scroll_sensitivity"),
-                    pick: |settings_content| {
-                        settings_content.editor.fast_scroll_sensitivity.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.fast_scroll_sensitivity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Autoscroll On Clicks"),
-                description: n!(
-                    "Whether to scroll when clicking near the edge of the visible text area."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("autoscroll_on_clicks"),
-                    pick: |settings_content| settings_content.editor.autoscroll_on_clicks.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.autoscroll_on_clicks = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sticky Scroll"),
-                description: n!("Whether to stick scopes to the top of the editor"),
-                field: Box::new(SettingField {
-                    json_path: Some("sticky_scroll.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .sticky_scroll
-                            .as_ref()
-                            .and_then(|sticky_scroll| sticky_scroll.enabled.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .sticky_scroll
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("fast_scroll_sensitivity", editor.fast_scroll_sensitivity),
+                USER,
+            ),
+            setting(
+                n!("Autoscroll On Clicks"),
+                n!("Whether to scroll when clicking near the edge of the visible text area."),
+                settings_field!("autoscroll_on_clicks", editor.autoscroll_on_clicks),
+                USER,
+            ),
+            setting(
+                n!("Sticky Scroll"),
+                n!("Whether to stick scopes to the top of the editor"),
+                settings_field!("sticky_scroll.enabled", editor.sticky_scroll => enabled),
+                USER,
+            ),
         ]
     }
 
     fn signature_help_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader(n!("Signature Help")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Signature Help"),
-                description: n!("Automatically show a signature help pop-up."),
-                field: Box::new(SettingField {
-                    json_path: Some("auto_signature_help"),
-                    pick: |settings_content| settings_content.editor.auto_signature_help.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.auto_signature_help = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Signature Help After Edits"),
-                description: n!(
+            setting(
+                n!("Auto Signature Help"),
+                n!("Automatically show a signature help pop-up."),
+                settings_field!("auto_signature_help", editor.auto_signature_help),
+                USER,
+            ),
+            setting(
+                n!("Show Signature Help After Edits"),
+                n!(
                     "Show the signature help pop-up after completions or bracket pairs are inserted."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("show_signature_help_after_edits"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .show_signature_help_after_edits
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.show_signature_help_after_edits = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Snippet Sort Order"),
-                description: n!(
-                    "Determines how snippets are sorted relative to other completion items."
+                settings_field!(
+                    "show_signature_help_after_edits",
+                    editor.show_signature_help_after_edits
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("snippet_sort_order"),
-                    pick: |settings_content| settings_content.editor.snippet_sort_order.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.snippet_sort_order = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                USER,
+            ),
+            setting(
+                n!("Snippet Sort Order"),
+                n!("Determines how snippets are sorted relative to other completion items."),
+                settings_field!("snippet_sort_order", editor.snippet_sort_order),
+                USER,
+            ),
         ]
     }
 
     fn hover_popover_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Hover Popover")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enabled"),
-                description: n!(
+            setting(
+                n!("Enabled"),
+                n!(
                     "Show the informational hover box when moving the mouse over symbols in the editor."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("hover_popover_enabled"),
-                    pick: |settings_content| settings_content.editor.hover_popover_enabled.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.hover_popover_enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("hover_popover_enabled", editor.hover_popover_enabled),
+                USER,
+            ),
             // todo(settings ui): add units to this number input
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Delay"),
-                description: n!(
-                    "Time to wait in milliseconds before showing the informational hover box."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("hover_popover_delay"),
-                    pick: |settings_content| settings_content.editor.hover_popover_delay.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.hover_popover_delay = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sticky"),
-                description: n!(
+            setting(
+                n!("Delay"),
+                n!("Time to wait in milliseconds before showing the informational hover box."),
+                settings_field!("hover_popover_delay", editor.hover_popover_delay),
+                USER,
+            ),
+            setting(
+                n!("Sticky"),
+                n!(
                     "Whether the hover popover sticks when the mouse moves toward it, allowing interaction with its contents."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("hover_popover_sticky"),
-                    pick: |settings_content| settings_content.editor.hover_popover_sticky.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.hover_popover_sticky = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("hover_popover_sticky", editor.hover_popover_sticky),
+                USER,
+            ),
             // todo(settings ui): add units to this number input
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hiding Delay"),
-                description: n!(
+            setting(
+                n!("Hiding Delay"),
+                n!(
                     "Time to wait in milliseconds before hiding the hover popover after the mouse moves away."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("hover_popover_hiding_delay"),
-                    pick: |settings_content| {
-                        settings_content.editor.hover_popover_hiding_delay.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.hover_popover_hiding_delay = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!(
+                    "hover_popover_hiding_delay",
+                    editor.hover_popover_hiding_delay
+                ),
+                USER,
+            ),
         ]
     }
 
     fn drag_and_drop_selection_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Drag And Drop Selection")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enabled"),
-                description: n!("Enable drag and drop selection."),
-                field: Box::new(SettingField {
-                    json_path: Some("drag_and_drop_selection.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .drag_and_drop_selection
-                            .as_ref()
-                            .and_then(|drag_and_drop| drag_and_drop.enabled.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .drag_and_drop_selection
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Delay"),
-                description: n!("Delay in milliseconds before drag and drop selection starts."),
-                field: Box::new(SettingField {
-                    json_path: Some("drag_and_drop_selection.delay"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .drag_and_drop_selection
-                            .as_ref()
-                            .and_then(|drag_and_drop| drag_and_drop.delay.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .drag_and_drop_selection
-                            .get_or_insert_default()
-                            .delay = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Enabled"),
+                n!("Enable drag and drop selection."),
+                settings_field!("drag_and_drop_selection.enabled", editor.drag_and_drop_selection => enabled),
+                USER,
+            ),
+            setting(
+                n!("Delay"),
+                n!("Delay in milliseconds before drag and drop selection starts."),
+                settings_field!("drag_and_drop_selection.delay", editor.drag_and_drop_selection => delay),
+                USER,
+            ),
         ]
     }
 
     fn gutter_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader(n!("Gutter")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Line Numbers"),
-                description: n!("Show line numbers in the gutter."),
-                field: Box::new(SettingField {
-                    json_path: Some("gutter.line_numbers"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .as_ref()
-                            .and_then(|gutter| gutter.line_numbers.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .get_or_insert_default()
-                            .line_numbers = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Relative Line Numbers"),
-                description: n!(
+            setting(
+                n!("Show Line Numbers"),
+                n!("Show line numbers in the gutter."),
+                settings_field!("gutter.line_numbers", editor.gutter => line_numbers),
+                USER,
+            ),
+            setting(
+                n!("Relative Line Numbers"),
+                n!(
                     "Controls line number display in the editor's gutter. \"disabled\" shows absolute line numbers, \"enabled\" shows relative line numbers for each absolute line, and \"wrapped\" shows relative line numbers for every line, absolute or wrapped."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("relative_line_numbers"),
-                    pick: |settings_content| settings_content.editor.relative_line_numbers.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.relative_line_numbers = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Runnables"),
-                description: n!("Show runnable buttons in the gutter."),
-                field: Box::new(SettingField {
-                    json_path: Some("gutter.runnables"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .as_ref()
-                            .and_then(|gutter| gutter.runnables.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .get_or_insert_default()
-                            .runnables = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Breakpoints"),
-                description: n!("Show breakpoints in the gutter."),
-                field: Box::new(SettingField {
-                    json_path: Some("gutter.breakpoints"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .as_ref()
-                            .and_then(|gutter| gutter.breakpoints.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .get_or_insert_default()
-                            .breakpoints = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Bookmarks"),
-                description: n!("Show bookmarks in the gutter."),
-                field: Box::new(SettingField {
-                    json_path: Some("gutter.bookmarks"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .as_ref()
-                            .and_then(|gutter| gutter.bookmarks.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .get_or_insert_default()
-                            .bookmarks = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Folds"),
-                description: n!("Show code folding controls in the gutter."),
-                field: Box::new(SettingField {
-                    json_path: Some("gutter.folds"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .as_ref()
-                            .and_then(|gutter| gutter.folds.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.gutter.get_or_insert_default().folds = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Min Line Number Digits"),
-                description: n!("Minimum number of characters to reserve space for in the gutter."),
-                field: Box::new(SettingField {
-                    json_path: Some("gutter.min_line_number_digits"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .as_ref()
-                            .and_then(|gutter| gutter.min_line_number_digits.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .gutter
-                            .get_or_insert_default()
-                            .min_line_number_digits = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("relative_line_numbers", editor.relative_line_numbers),
+                USER,
+            ),
+            setting(
+                n!("Show Runnables"),
+                n!("Show runnable buttons in the gutter."),
+                settings_field!("gutter.runnables", editor.gutter => runnables),
+                USER,
+            ),
+            setting(
+                n!("Show Breakpoints"),
+                n!("Show breakpoints in the gutter."),
+                settings_field!("gutter.breakpoints", editor.gutter => breakpoints),
+                USER,
+            ),
+            setting(
+                n!("Show Bookmarks"),
+                n!("Show bookmarks in the gutter."),
+                settings_field!("gutter.bookmarks", editor.gutter => bookmarks),
+                USER,
+            ),
+            setting(
+                n!("Show Folds"),
+                n!("Show code folding controls in the gutter."),
+                settings_field!("gutter.folds", editor.gutter => folds),
+                USER,
+            ),
+            setting(
+                n!("Min Line Number Digits"),
+                n!("Minimum number of characters to reserve space for in the gutter."),
+                settings_field!("gutter.min_line_number_digits", editor.gutter => min_line_number_digits),
+                USER,
+            ),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
                     title: n!("Git Gutter Width"),
@@ -2282,327 +1624,102 @@ fn editor_page() -> SettingsPage {
                     })
                     .collect(),
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Inline Code Actions"),
-                description: n!("Show code action button at start of buffer line."),
-                field: Box::new(SettingField {
-                    json_path: Some("inline_code_actions"),
-                    pick: |settings_content| settings_content.editor.inline_code_actions.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.inline_code_actions = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Inline Code Actions"),
+                n!("Show code action button at start of buffer line."),
+                settings_field!("inline_code_actions", editor.inline_code_actions),
+                USER,
+            ),
         ]
     }
 
     fn scrollbar_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader(n!("Scrollbar")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show"),
-                description: n!("When to show the scrollbar in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar"),
-                    pick: |settings_content| {
-                        settings_content.editor.scrollbar.as_ref()?.show.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .show = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Cursors"),
-                description: n!("Show cursor positions in the scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.cursors"),
-                    pick: |settings_content| {
-                        settings_content.editor.scrollbar.as_ref()?.cursors.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .cursors = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Diff"),
-                description: n!("Show Git diff indicators in the scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.git_diff"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .as_ref()?
-                            .git_diff
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .git_diff = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Search Results"),
-                description: n!("Show buffer search result indicators in the scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.search_results"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .as_ref()?
-                            .search_results
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .search_results = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Selected Text"),
-                description: n!("Show selected text occurrences in the scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.selected_text"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .as_ref()?
-                            .selected_text
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .selected_text = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Selected Symbol"),
-                description: n!("Show selected symbol occurrences in the scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.selected_symbol"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .as_ref()?
-                            .selected_symbol
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .selected_symbol = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Diagnostics"),
-                description: n!("Which diagnostic indicators to show in the scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.diagnostics"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .as_ref()?
-                            .diagnostics
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .diagnostics = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Horizontal Scrollbar"),
-                description: n!("When false, forcefully disables the horizontal scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.axes.horizontal"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .as_ref()?
-                            .axes
-                            .as_ref()?
-                            .horizontal
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .axes
-                            .get_or_insert_default()
-                            .horizontal = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Vertical Scrollbar"),
-                description: n!("When false, forcefully disables the vertical scrollbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("scrollbar.axes.vertical"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .as_ref()?
-                            .axes
-                            .as_ref()?
-                            .vertical
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .scrollbar
-                            .get_or_insert_default()
-                            .axes
-                            .get_or_insert_default()
-                            .vertical = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show"),
+                n!("When to show the scrollbar in the editor."),
+                settings_field!("scrollbar", editor.scrollbar => show),
+                USER,
+            ),
+            setting(
+                n!("Cursors"),
+                n!("Show cursor positions in the scrollbar."),
+                settings_field!("scrollbar.cursors", editor.scrollbar => cursors),
+                USER,
+            ),
+            setting(
+                n!("Git Diff"),
+                n!("Show Git diff indicators in the scrollbar."),
+                settings_field!("scrollbar.git_diff", editor.scrollbar => git_diff),
+                USER,
+            ),
+            setting(
+                n!("Search Results"),
+                n!("Show buffer search result indicators in the scrollbar."),
+                settings_field!("scrollbar.search_results", editor.scrollbar => search_results),
+                USER,
+            ),
+            setting(
+                n!("Selected Text"),
+                n!("Show selected text occurrences in the scrollbar."),
+                settings_field!("scrollbar.selected_text", editor.scrollbar => selected_text),
+                USER,
+            ),
+            setting(
+                n!("Selected Symbol"),
+                n!("Show selected symbol occurrences in the scrollbar."),
+                settings_field!("scrollbar.selected_symbol", editor.scrollbar => selected_symbol),
+                USER,
+            ),
+            setting(
+                n!("Diagnostics"),
+                n!("Which diagnostic indicators to show in the scrollbar."),
+                settings_field!("scrollbar.diagnostics", editor.scrollbar => diagnostics),
+                USER,
+            ),
+            setting(
+                n!("Horizontal Scrollbar"),
+                n!("When false, forcefully disables the horizontal scrollbar."),
+                settings_field!("scrollbar.axes.horizontal", editor.scrollbar => axes => horizontal),
+                USER,
+            ),
+            setting(
+                n!("Vertical Scrollbar"),
+                n!("When false, forcefully disables the vertical scrollbar."),
+                settings_field!("scrollbar.axes.vertical", editor.scrollbar => axes => vertical),
+                USER,
+            ),
         ]
     }
 
     fn minimap_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader(n!("Minimap")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show"),
-                description: n!("When to show the minimap in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("minimap.show"),
-                    pick: |settings_content| {
-                        settings_content.editor.minimap.as_ref()?.show.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.minimap.get_or_insert_default().show = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Display In"),
-                description: n!("Where to show the minimap in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("minimap.display_in"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .minimap
-                            .as_ref()?
-                            .display_in
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .minimap
-                            .get_or_insert_default()
-                            .display_in = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Thumb"),
-                description: n!("When to show the minimap thumb."),
-                field: Box::new(SettingField {
-                    json_path: Some("minimap.thumb"),
-                    pick: |settings_content| {
-                        settings_content.editor.minimap.as_ref()?.thumb.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .minimap
-                            .get_or_insert_default()
-                            .thumb = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Thumb Border"),
-                description: n!("Border style for the minimap's scrollbar thumb."),
-                field: Box::new(SettingField {
-                    json_path: Some("minimap.thumb_border"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .minimap
-                            .as_ref()?
-                            .thumb_border
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .minimap
-                            .get_or_insert_default()
-                            .thumb_border = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show"),
+                n!("When to show the minimap in the editor."),
+                settings_field!("minimap.show", editor.minimap => show),
+                USER,
+            ),
+            setting(
+                n!("Display In"),
+                n!("Where to show the minimap in the editor."),
+                settings_field!("minimap.display_in", editor.minimap => display_in),
+                USER,
+            ),
+            setting(
+                n!("Thumb"),
+                n!("When to show the minimap thumb."),
+                settings_field!("minimap.thumb", editor.minimap => thumb),
+                USER,
+            ),
+            setting(
+                n!("Thumb Border"),
+                n!("Border style for the minimap's scrollbar thumb."),
+                settings_field!("minimap.thumb_border", editor.minimap => thumb_border),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Current Line Highlight"),
                 description: n!("How to highlight the current line in the minimap."),
@@ -2627,134 +1744,42 @@ fn editor_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Max Width Columns"),
-                description: n!("Maximum number of columns to display in the minimap."),
-                field: Box::new(SettingField {
-                    json_path: Some("minimap.max_width_columns"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .minimap
-                            .as_ref()?
-                            .max_width_columns
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .minimap
-                            .get_or_insert_default()
-                            .max_width_columns = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Max Width Columns"),
+                n!("Maximum number of columns to display in the minimap."),
+                settings_field!("minimap.max_width_columns", editor.minimap => max_width_columns),
+                USER,
+            ),
         ]
     }
 
     fn toolbar_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Toolbar")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Breadcrumbs"),
-                description: n!("Show breadcrumbs."),
-                field: Box::new(SettingField {
-                    json_path: Some("toolbar.breadcrumbs"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .as_ref()?
-                            .breadcrumbs
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .get_or_insert_default()
-                            .breadcrumbs = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Quick Actions"),
-                description: n!(
-                    "Show quick action buttons (e.g., search, selection, editor controls, etc.)."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("toolbar.quick_actions"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .as_ref()?
-                            .quick_actions
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .get_or_insert_default()
-                            .quick_actions = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Selections Menu"),
-                description: n!("Show the selections menu in the editor toolbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("toolbar.selections_menu"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .as_ref()?
-                            .selections_menu
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .get_or_insert_default()
-                            .selections_menu = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Code Actions"),
-                description: n!("Show code action buttons in the editor toolbar."),
-                field: Box::new(SettingField {
-                    json_path: Some("toolbar.code_actions"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .as_ref()?
-                            .code_actions
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .get_or_insert_default()
-                            .code_actions = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Breadcrumbs"),
+                n!("Show breadcrumbs."),
+                settings_field!("toolbar.breadcrumbs", editor.toolbar => breadcrumbs),
+                USER,
+            ),
+            setting(
+                n!("Quick Actions"),
+                n!("Show quick action buttons (e.g., search, selection, editor controls, etc.)."),
+                settings_field!("toolbar.quick_actions", editor.toolbar => quick_actions),
+                USER,
+            ),
+            setting(
+                n!("Selections Menu"),
+                n!("Show the selections menu in the editor toolbar."),
+                settings_field!("toolbar.selections_menu", editor.toolbar => selections_menu),
+                USER,
+            ),
+            setting(
+                n!("Code Actions"),
+                n!("Show code action buttons in the editor toolbar."),
+                settings_field!("toolbar.code_actions", editor.toolbar => code_actions),
+                USER,
+            ),
         ]
     }
 
@@ -2788,16 +1813,8 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
                     "A mapping from languages to files and file extensions that should be treated as that language."
                 ),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("file_type_associations"),
-                        pick: |settings_content| {
-                            settings_content.project.all_languages.file_types.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.project.all_languages.file_types = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("file_type_associations", project.all_languages.file_types)
+                        .unimplemented(),
                 ),
                 metadata: None,
                 files: USER | PROJECT,
@@ -2808,241 +1825,83 @@ fn languages_and_tools_page(cx: &App) -> SettingsPage {
     fn diagnostics_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Diagnostics")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Max Severity"),
-                description: n!(
-                    "Which level to use to filter out diagnostics displayed in the editor."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics_max_severity"),
-                    pick: |settings_content| {
-                        settings_content.editor.diagnostics_max_severity.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.diagnostics_max_severity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Include Warnings"),
-                description: n!("Whether to show warnings or not by default."),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.include_warnings"),
-                    pick: |settings_content| {
-                        settings_content
-                            .diagnostics
-                            .as_ref()?
-                            .include_warnings
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .diagnostics
-                            .get_or_insert_default()
-                            .include_warnings = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Max Severity"),
+                n!("Which level to use to filter out diagnostics displayed in the editor."),
+                settings_field!("diagnostics_max_severity", editor.diagnostics_max_severity),
+                USER,
+            ),
+            setting(
+                n!("Include Warnings"),
+                n!("Whether to show warnings or not by default."),
+                settings_field!("diagnostics.include_warnings", diagnostics => include_warnings),
+                USER,
+            ),
         ]
     }
 
     fn inline_diagnostics_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Inline Diagnostics")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enabled"),
-                description: n!("Whether to show diagnostics inline or not."),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.inline.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .diagnostics
-                            .as_ref()?
-                            .inline
-                            .as_ref()?
-                            .enabled
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .diagnostics
-                            .get_or_insert_default()
-                            .inline
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Update Debounce"),
-                description: n!(
+            setting(
+                n!("Enabled"),
+                n!("Whether to show diagnostics inline or not."),
+                settings_field!("diagnostics.inline.enabled", diagnostics => inline => enabled),
+                USER,
+            ),
+            setting(
+                n!("Update Debounce"),
+                n!(
                     "The delay in milliseconds to show inline diagnostics after the last diagnostic update."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.inline.update_debounce_ms"),
-                    pick: |settings_content| {
-                        settings_content
-                            .diagnostics
-                            .as_ref()?
-                            .inline
-                            .as_ref()?
-                            .update_debounce_ms
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .diagnostics
-                            .get_or_insert_default()
-                            .inline
-                            .get_or_insert_default()
-                            .update_debounce_ms = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Padding"),
-                description: n!(
+                settings_field!("diagnostics.inline.update_debounce_ms", diagnostics => inline => update_debounce_ms),
+                USER,
+            ),
+            setting(
+                n!("Padding"),
+                n!(
                     "The amount of padding between the end of the source line and the start of the inline diagnostic."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.inline.padding"),
-                    pick: |settings_content| {
-                        settings_content
-                            .diagnostics
-                            .as_ref()?
-                            .inline
-                            .as_ref()?
-                            .padding
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .diagnostics
-                            .get_or_insert_default()
-                            .inline
-                            .get_or_insert_default()
-                            .padding = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Minimum Column"),
-                description: n!("The minimum column at which to display inline diagnostics."),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.inline.min_column"),
-                    pick: |settings_content| {
-                        settings_content
-                            .diagnostics
-                            .as_ref()?
-                            .inline
-                            .as_ref()?
-                            .min_column
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .diagnostics
-                            .get_or_insert_default()
-                            .inline
-                            .get_or_insert_default()
-                            .min_column = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("diagnostics.inline.padding", diagnostics => inline => padding),
+                USER,
+            ),
+            setting(
+                n!("Minimum Column"),
+                n!("The minimum column at which to display inline diagnostics."),
+                settings_field!("diagnostics.inline.min_column", diagnostics => inline => min_column),
+                USER,
+            ),
         ]
     }
 
     fn lsp_pull_diagnostics_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("LSP Pull Diagnostics")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enabled"),
-                description: n!("Whether to pull for language server-powered diagnostics or not."),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.lsp_pull_diagnostics.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .diagnostics
-                            .as_ref()?
-                            .lsp_pull_diagnostics
-                            .as_ref()?
-                            .enabled
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .diagnostics
-                            .get_or_insert_default()
-                            .lsp_pull_diagnostics
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Enabled"),
+                n!("Whether to pull for language server-powered diagnostics or not."),
+                settings_field!("diagnostics.lsp_pull_diagnostics.enabled", diagnostics => lsp_pull_diagnostics => enabled),
+                USER,
+            ),
             // todo(settings_ui): Needs unit
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Debounce"),
-                description: n!(
-                    "Minimum time to wait before pulling diagnostics from the language server(s)."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.lsp_pull_diagnostics.debounce_ms"),
-                    pick: |settings_content| {
-                        settings_content
-                            .diagnostics
-                            .as_ref()?
-                            .lsp_pull_diagnostics
-                            .as_ref()?
-                            .debounce_ms
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .diagnostics
-                            .get_or_insert_default()
-                            .lsp_pull_diagnostics
-                            .get_or_insert_default()
-                            .debounce_ms = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Debounce"),
+                n!("Minimum time to wait before pulling diagnostics from the language server(s)."),
+                settings_field!("diagnostics.lsp_pull_diagnostics.debounce_ms", diagnostics => lsp_pull_diagnostics => debounce_ms),
+                USER,
+            ),
         ]
     }
 
     fn lsp_highlights_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("LSP Highlights")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Debounce"),
-                description: n!("The debounce delay before querying highlights from the language."),
-                field: Box::new(SettingField {
-                    json_path: Some("lsp_highlight_debounce"),
-                    pick: |settings_content| {
-                        settings_content.editor.lsp_highlight_debounce.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.lsp_highlight_debounce = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Debounce"),
+                n!("The debounce delay before querying highlights from the language."),
+                settings_field!("lsp_highlight_debounce", editor.lsp_highlight_debounce),
+                USER,
+            ),
         ]
     }
 
@@ -3098,184 +1957,65 @@ fn search_and_files_page() -> SettingsPage {
     fn search_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader(n!("Search")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Whole Word"),
-                description: n!("Search for whole words by default."),
-                field: Box::new(SettingField {
-                    json_path: Some("search.whole_word"),
-                    pick: |settings_content| {
-                        settings_content.editor.search.as_ref()?.whole_word.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .search
-                            .get_or_insert_default()
-                            .whole_word = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Case Sensitive"),
-                description: n!("Search case-sensitively by default."),
-                field: Box::new(SettingField {
-                    json_path: Some("search.case_sensitive"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .search
-                            .as_ref()?
-                            .case_sensitive
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .search
-                            .get_or_insert_default()
-                            .case_sensitive = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Use Smartcase Search"),
-                description: n!(
+            setting(
+                n!("Whole Word"),
+                n!("Search for whole words by default."),
+                settings_field!("search.whole_word", editor.search => whole_word),
+                USER,
+            ),
+            setting(
+                n!("Case Sensitive"),
+                n!("Search case-sensitively by default."),
+                settings_field!("search.case_sensitive", editor.search => case_sensitive),
+                USER,
+            ),
+            setting(
+                n!("Use Smartcase Search"),
+                n!(
                     "Whether to automatically enable case-sensitive search based on the search query."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("use_smartcase_search"),
-                    pick: |settings_content| settings_content.editor.use_smartcase_search.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.use_smartcase_search = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Include Ignored"),
-                description: n!("Include ignored files in search results by default."),
-                field: Box::new(SettingField {
-                    json_path: Some("search.include_ignored"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .search
-                            .as_ref()?
-                            .include_ignored
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .search
-                            .get_or_insert_default()
-                            .include_ignored = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Regex"),
-                description: n!("Use regex search by default."),
-                field: Box::new(SettingField {
-                    json_path: Some("search.regex"),
-                    pick: |settings_content| {
-                        settings_content.editor.search.as_ref()?.regex.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.search.get_or_insert_default().regex = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Search Wrap"),
-                description: n!("Whether the editor search results will loop."),
-                field: Box::new(SettingField {
-                    json_path: Some("search_wrap"),
-                    pick: |settings_content| settings_content.editor.search_wrap.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.search_wrap = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Center on Match"),
-                description: n!("Whether to center the current match in the editor"),
-                field: Box::new(SettingField {
-                    json_path: Some("editor.search.center_on_match"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .search
-                            .as_ref()
-                            .and_then(|search| search.center_on_match.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .search
-                            .get_or_insert_default()
-                            .center_on_match = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Search on Type"),
-                description: n!(
-                    "Start searching as you type in project search, without pressing Enter."
+                settings_field!("use_smartcase_search", editor.use_smartcase_search),
+                USER,
+            ),
+            setting(
+                n!("Include Ignored"),
+                n!("Include ignored files in search results by default."),
+                settings_field!("search.include_ignored", editor.search => include_ignored),
+                USER,
+            ),
+            setting(
+                n!("Regex"),
+                n!("Use regex search by default."),
+                settings_field!("search.regex", editor.search => regex),
+                USER,
+            ),
+            setting(
+                n!("Search Wrap"),
+                n!("Whether the editor search results will loop."),
+                settings_field!("search_wrap", editor.search_wrap),
+                USER,
+            ),
+            setting(
+                n!("Center on Match"),
+                n!("Whether to center the current match in the editor"),
+                settings_field!("editor.search.center_on_match", editor.search => center_on_match),
+                USER,
+            ),
+            setting(
+                n!("Search on Type"),
+                n!("Start searching as you type in project search, without pressing Enter."),
+                settings_field!("editor.search.search_on_type", editor.search => search_on_type),
+                USER,
+            ),
+            setting(
+                n!("Seed Search Query From Cursor"),
+                n!("When to populate a new search's query based on the text under the cursor."),
+                settings_field!(
+                    "seed_search_query_from_cursor",
+                    editor.seed_search_query_from_cursor
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("editor.search.search_on_type"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .search
-                            .as_ref()
-                            .and_then(|search| search.search_on_type.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .search
-                            .get_or_insert_default()
-                            .search_on_type = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Seed Search Query From Cursor"),
-                description: n!(
-                    "When to populate a new search's query based on the text under the cursor."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("seed_search_query_from_cursor"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .seed_search_query_from_cursor
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.seed_search_query_from_cursor = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                USER,
+            ),
         ]
     }
 
@@ -3283,94 +2023,34 @@ fn search_and_files_page() -> SettingsPage {
         [
             SettingsPageItem::SectionHeader(n!("File Finder")),
             // todo: null by default
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Include Ignored in Search"),
-                description: n!("Use gitignored files when searching."),
-                field: Box::new(SettingField {
-                    json_path: Some("file_finder.include_ignored"),
-                    pick: |settings_content| {
-                        settings_content
-                            .file_finder
-                            .as_ref()?
-                            .include_ignored
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .file_finder
-                            .get_or_insert_default()
-                            .include_ignored = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("File Icons"),
-                description: n!("Show file icons in the file finder."),
-                field: Box::new(SettingField {
-                    json_path: Some("file_finder.file_icons"),
-                    pick: |settings_content| {
-                        settings_content.file_finder.as_ref()?.file_icons.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .file_finder
-                            .get_or_insert_default()
-                            .file_icons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Skip Focus For Active In Search"),
-                description: n!(
+            setting(
+                n!("Include Ignored in Search"),
+                n!("Use gitignored files when searching."),
+                settings_field!("file_finder.include_ignored", file_finder => include_ignored),
+                USER,
+            ),
+            setting(
+                n!("File Icons"),
+                n!("Show file icons in the file finder."),
+                settings_field!("file_finder.file_icons", file_finder => file_icons),
+                USER,
+            ),
+            setting(
+                n!("Skip Focus For Active In Search"),
+                n!(
                     "Whether the file finder should skip focus for the active file in search results."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("file_finder.skip_focus_for_active_in_search"),
-                    pick: |settings_content| {
-                        settings_content
-                            .file_finder
-                            .as_ref()?
-                            .skip_focus_for_active_in_search
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .file_finder
-                            .get_or_insert_default()
-                            .skip_focus_for_active_in_search = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Prefill Query From Selection"),
-                description: n!(
+                settings_field!("file_finder.skip_focus_for_active_in_search", file_finder => skip_focus_for_active_in_search),
+                USER,
+            ),
+            setting(
+                n!("Prefill Query From Selection"),
+                n!(
                     "Whether to pre-fill the file finder's query with the text selected in the focused item (e.g. an editor or a terminal)."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("file_finder.prefill_query_from_selection"),
-                    pick: |settings_content| {
-                        settings_content
-                            .file_finder
-                            .as_ref()?
-                            .prefill_query_from_selection
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .file_finder
-                            .get_or_insert_default()
-                            .prefill_query_from_selection = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("file_finder.prefill_query_from_selection", file_finder => prefill_query_from_selection),
+                USER,
+            ),
         ]
     }
 
@@ -3383,19 +2063,10 @@ fn search_and_files_page() -> SettingsPage {
                     "Files or globs of files that will be excluded by Wu entirely. They will be skipped during file scans, file searches, and not be displayed in the project file tree. Takes precedence over \"File Scan Inclusions\""
                 ),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("file_scan_exclusions"),
-                        pick: |settings_content| {
-                            settings_content
-                                .project
-                                .worktree
-                                .file_scan_exclusions
-                                .as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.project.worktree.file_scan_exclusions = value;
-                        },
-                    }
+                    settings_field!(
+                        "file_scan_exclusions",
+                        project.worktree.file_scan_exclusions
+                    )
                     .unimplemented(),
                 ),
                 metadata: None,
@@ -3407,86 +2078,41 @@ fn search_and_files_page() -> SettingsPage {
                     "Files or globs of files that will be included by Wu, even when ignored by git. This is useful for files that are not tracked by git, but are still important to your project. Note that globs that are overly broad can slow down Wu's file scanning. \"File Scan Exclusions\" takes precedence over these inclusions"
                 ),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("file_scan_inclusions"),
-                        pick: |settings_content| {
-                            settings_content
-                                .project
-                                .worktree
-                                .file_scan_inclusions
-                                .as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.project.worktree.file_scan_inclusions = value;
-                        },
-                    }
+                    settings_field!(
+                        "file_scan_inclusions",
+                        project.worktree.file_scan_inclusions
+                    )
                     .unimplemented(),
                 ),
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("File Scan Depth"),
-                description: n!(
+            setting(
+                n!("File Scan Depth"),
+                n!(
                     "Maximum directory depth to eagerly index outside of git repositories; contents of directories at this depth or deeper are indexed on demand. Repositories rooted shallower than this depth are always indexed fully. In projects that are not rooted at a git repository, repositories directly inside a root folder activate their git features immediately; deeper ones activate on first use. 0 means no limit and activates all git repositories immediately"
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("file_scan_depth"),
-                    pick: |settings_content| {
-                        settings_content.project.worktree.file_scan_depth.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.project.worktree.file_scan_depth = value;
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Scan Symbolic Links"),
-                description: n!("When to scan content of linked directories"),
-                field: Box::new(SettingField {
-                    json_path: Some("scan_symlinks"),
-                    pick: |settings_content| {
-                        settings_content.project.worktree.scan_symlinks.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.project.worktree.scan_symlinks = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Restore File State"),
-                description: n!("Restore previous file state when reopening."),
-                field: Box::new(SettingField {
-                    json_path: Some("restore_on_file_reopen"),
-                    pick: |settings_content| {
-                        settings_content.workspace.restore_on_file_reopen.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.restore_on_file_reopen = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Close on File Delete"),
-                description: n!("Automatically close files that have been deleted."),
-                field: Box::new(SettingField {
-                    json_path: Some("close_on_file_delete"),
-                    pick: |settings_content| {
-                        settings_content.workspace.close_on_file_delete.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.close_on_file_delete = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("file_scan_depth", project.worktree.file_scan_depth),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Scan Symbolic Links"),
+                n!("When to scan content of linked directories"),
+                settings_field!("scan_symlinks", project.worktree.scan_symlinks),
+                USER,
+            ),
+            setting(
+                n!("Restore File State"),
+                n!("Restore previous file state when reopening."),
+                settings_field!("restore_on_file_reopen", workspace.restore_on_file_reopen),
+                USER,
+            ),
+            setting(
+                n!("Close on File Delete"),
+                n!("Automatically close files that have been deleted."),
+                settings_field!("close_on_file_delete", workspace.close_on_file_delete),
+                USER,
+            ),
         ]
     }
 
@@ -3500,364 +2126,126 @@ fn window_and_layout_page() -> SettingsPage {
     fn activity_bar_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader(n!("Activity Bar")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Activity Bar"),
-                description: n!(
-                    "Show the activity bar with the dock panel buttons on the side of the window."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("activity_bar.show"),
-                    pick: |settings_content| settings_content.activity_bar.as_ref()?.show.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.activity_bar.get_or_insert_default().show = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Activity Bar Position"),
-                description: n!("Which side of the window the activity bar is on."),
-                field: Box::new(SettingField {
-                    json_path: Some("activity_bar.position"),
-                    pick: |settings_content| {
-                        settings_content.activity_bar.as_ref()?.position.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .activity_bar
-                            .get_or_insert_default()
-                            .position = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Icon Size"),
-                description: n!("Size of the activity bar icons, in pixels."),
-                field: Box::new(SettingField {
-                    json_path: Some("activity_bar.icon_size"),
-                    pick: |settings_content| {
-                        settings_content.activity_bar.as_ref()?.icon_size.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .activity_bar
-                            .get_or_insert_default()
-                            .icon_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show Activity Bar"),
+                n!("Show the activity bar with the dock panel buttons on the side of the window."),
+                settings_field!("activity_bar.show", activity_bar => show),
+                USER,
+            ),
+            setting(
+                n!("Activity Bar Position"),
+                n!("Which side of the window the activity bar is on."),
+                settings_field!("activity_bar.position", activity_bar => position),
+                USER,
+            ),
+            setting(
+                n!("Icon Size"),
+                n!("Size of the activity bar icons, in pixels."),
+                settings_field!("activity_bar.icon_size", activity_bar => icon_size),
+                USER,
+            ),
         ]
     }
 
     fn status_bar_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader(n!("Status Bar")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Project Panel Button"),
-                description: n!("Show the project panel button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.button"),
-                    pick: |settings_content| {
-                        settings_content.project_panel.as_ref()?.button.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Active Language Button"),
-                description: n!("Show the active language button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("status_bar.active_language_button"),
-                    pick: |settings_content| {
-                        settings_content
-                            .status_bar
-                            .as_ref()?
-                            .active_language_button
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .status_bar
-                            .get_or_insert_default()
-                            .active_language_button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Active Encoding Button"),
-                description: n!("Control when to show the active encoding in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("status_bar.active_encoding_button"),
-                    pick: |settings_content| {
-                        settings_content
-                            .status_bar
-                            .as_ref()?
-                            .active_encoding_button
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .status_bar
-                            .get_or_insert_default()
-                            .active_encoding_button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Cursor Position Button"),
-                description: n!("Show the cursor position button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("status_bar.cursor_position_button"),
-                    pick: |settings_content| {
-                        settings_content
-                            .status_bar
-                            .as_ref()?
-                            .cursor_position_button
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .status_bar
-                            .get_or_insert_default()
-                            .cursor_position_button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Line Endings Button"),
-                description: n!("Show the active line endings button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("status_bar.line_endings_button"),
-                    pick: |settings_content| {
-                        settings_content
-                            .status_bar
-                            .as_ref()?
-                            .line_endings_button
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .status_bar
-                            .get_or_insert_default()
-                            .line_endings_button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Terminal Button"),
-                description: n!("Show the terminal button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.button"),
-                    pick: |settings_content| settings_content.terminal.as_ref()?.button.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.terminal.get_or_insert_default().button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Diagnostics Button"),
-                description: n!("Show the project diagnostics button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("diagnostics.button"),
-                    pick: |settings_content| settings_content.diagnostics.as_ref()?.button.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.diagnostics.get_or_insert_default().button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Debugger Button"),
-                description: n!("Show the debugger button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("debugger.button"),
-                    pick: |settings_content| settings_content.debugger.as_ref()?.button.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.debugger.get_or_insert_default().button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Active File Name"),
-                description: n!("Show the name of the active file in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("status_bar.show_active_file"),
-                    pick: |settings_content| {
-                        settings_content
-                            .status_bar
-                            .as_ref()?
-                            .show_active_file
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .status_bar
-                            .get_or_insert_default()
-                            .show_active_file = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Project Panel Button"),
+                n!("Show the project panel button in the status bar."),
+                settings_field!("project_panel.button", project_panel => button),
+                USER,
+            ),
+            setting(
+                n!("Active Language Button"),
+                n!("Show the active language button in the status bar."),
+                settings_field!("status_bar.active_language_button", status_bar => active_language_button),
+                USER,
+            ),
+            setting(
+                n!("Active Encoding Button"),
+                n!("Control when to show the active encoding in the status bar."),
+                settings_field!("status_bar.active_encoding_button", status_bar => active_encoding_button),
+                USER,
+            ),
+            setting(
+                n!("Cursor Position Button"),
+                n!("Show the cursor position button in the status bar."),
+                settings_field!("status_bar.cursor_position_button", status_bar => cursor_position_button),
+                USER,
+            ),
+            setting(
+                n!("Line Endings Button"),
+                n!("Show the active line endings button in the status bar."),
+                settings_field!("status_bar.line_endings_button", status_bar => line_endings_button),
+                USER,
+            ),
+            setting(
+                n!("Terminal Button"),
+                n!("Show the terminal button in the status bar."),
+                settings_field!("terminal.button", terminal => button),
+                USER,
+            ),
+            setting(
+                n!("Diagnostics Button"),
+                n!("Show the project diagnostics button in the status bar."),
+                settings_field!("diagnostics.button", diagnostics => button),
+                USER,
+            ),
+            setting(
+                n!("Debugger Button"),
+                n!("Show the debugger button in the status bar."),
+                settings_field!("debugger.button", debugger => button),
+                USER,
+            ),
+            setting(
+                n!("Active File Name"),
+                n!("Show the name of the active file in the status bar."),
+                settings_field!("status_bar.show_active_file", status_bar => show_active_file),
+                USER,
+            ),
         ]
     }
 
     fn title_bar_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader(n!("Title Bar")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Branch Status Icon"),
-                description: n!("Show git status indicators on the branch icon in the titlebar."),
-                field: Box::new(SettingField {
-                    json_path: Some("title_bar.show_branch_status_icon"),
-                    pick: |settings_content| {
-                        settings_content
-                            .title_bar
-                            .as_ref()?
-                            .show_branch_status_icon
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .title_bar
-                            .get_or_insert_default()
-                            .show_branch_status_icon = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Branch Name"),
-                description: n!("Show the branch name button in the titlebar."),
-                field: Box::new(SettingField {
-                    json_path: Some("title_bar.show_branch_name"),
-                    pick: |settings_content| {
-                        settings_content
-                            .title_bar
-                            .as_ref()?
-                            .show_branch_name
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .title_bar
-                            .get_or_insert_default()
-                            .show_branch_name = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Worktree Name"),
-                description: n!("Show the worktree name button in the titlebar."),
-                field: Box::new(SettingField {
-                    json_path: Some("title_bar.show_worktree_name"),
-                    pick: |settings_content| {
-                        settings_content
-                            .title_bar
-                            .as_ref()?
-                            .show_worktree_name
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .title_bar
-                            .get_or_insert_default()
-                            .show_worktree_name = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Project Items"),
-                description: n!("Show the project host and name in the titlebar."),
-                field: Box::new(SettingField {
-                    json_path: Some("title_bar.show_project_items"),
-                    pick: |settings_content| {
-                        settings_content
-                            .title_bar
-                            .as_ref()?
-                            .show_project_items
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .title_bar
-                            .get_or_insert_default()
-                            .show_project_items = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Onboarding Banner"),
-                description: n!("Show banners announcing new features in the titlebar."),
-                field: Box::new(SettingField {
-                    json_path: Some("title_bar.show_onboarding_banner"),
-                    pick: |settings_content| {
-                        settings_content
-                            .title_bar
-                            .as_ref()?
-                            .show_onboarding_banner
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .title_bar
-                            .get_or_insert_default()
-                            .show_onboarding_banner = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Menus"),
-                description: n!("Show the menus in the titlebar."),
-                field: Box::new(SettingField {
-                    json_path: Some("title_bar.show_menus"),
-                    pick: |settings_content| {
-                        settings_content.title_bar.as_ref()?.show_menus.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .title_bar
-                            .get_or_insert_default()
-                            .show_menus = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show Branch Status Icon"),
+                n!("Show git status indicators on the branch icon in the titlebar."),
+                settings_field!("title_bar.show_branch_status_icon", title_bar => show_branch_status_icon),
+                USER,
+            ),
+            setting(
+                n!("Show Branch Name"),
+                n!("Show the branch name button in the titlebar."),
+                settings_field!("title_bar.show_branch_name", title_bar => show_branch_name),
+                USER,
+            ),
+            setting(
+                n!("Show Worktree Name"),
+                n!("Show the worktree name button in the titlebar."),
+                settings_field!("title_bar.show_worktree_name", title_bar => show_worktree_name),
+                USER,
+            ),
+            setting(
+                n!("Show Project Items"),
+                n!("Show the project host and name in the titlebar."),
+                settings_field!("title_bar.show_project_items", title_bar => show_project_items),
+                USER,
+            ),
+            setting(
+                n!("Show Onboarding Banner"),
+                n!("Show banners announcing new features in the titlebar."),
+                settings_field!("title_bar.show_onboarding_banner", title_bar => show_onboarding_banner),
+                USER,
+            ),
+            setting(
+                n!("Show Menus"),
+                n!("Show the menus in the titlebar."),
+                settings_field!("title_bar.show_menus", title_bar => show_menus),
+                USER,
+            ),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
                     files: USER,
@@ -3866,16 +2254,17 @@ fn window_and_layout_page() -> SettingsPage {
                         "(Linux only) choose how window control buttons are laid out in the titlebar."
                     ),
                     field: Box::new(SettingField {
-                            json_path: Some("title_bar.button_layout$"),
+                        json_path: Some("title_bar.button_layout$"),
                         pick: |settings_content| {
                             Some(
-                                &dynamic_variants::<settings::WindowButtonLayoutContent>()[settings_content
-                                    .title_bar
-                                    .as_ref()?
-                                    .button_layout
-                                    .as_ref()?
-                                    .discriminant()
-                                    as usize],
+                                &dynamic_variants::<settings::WindowButtonLayoutContent>()
+                                    [settings_content
+                                        .title_bar
+                                        .as_ref()?
+                                        .button_layout
+                                        .as_ref()?
+                                        .discriminant()
+                                        as usize],
                             )
                         },
                         write: |settings_content, value, _| {
@@ -3939,15 +2328,15 @@ fn window_and_layout_page() -> SettingsPage {
                             vec![]
                         }
                         settings::WindowButtonLayoutContentDiscriminants::Standard => vec![],
-                        settings::WindowButtonLayoutContentDiscriminants::Custom => vec![
-                            SettingItem {
+                        settings::WindowButtonLayoutContentDiscriminants::Custom => {
+                            vec![SettingItem {
                                 files: USER,
                                 title: n!("Custom Button Layout"),
                                 description: n!(
                                     "GNOME-style layout string such as \"close:minimize,maximize\"."
                                 ),
                                 field: Box::new(SettingField {
-                                                    json_path: Some("title_bar.button_layout"),
+                                    json_path: Some("title_bar.button_layout"),
                                     pick: |settings_content| match settings_content
                                         .title_bar
                                         .as_ref()?
@@ -3963,16 +2352,16 @@ fn window_and_layout_page() -> SettingsPage {
                                         settings_content
                                             .title_bar
                                             .get_or_insert_default()
-                                            .button_layout = value
-                                            .map(settings::WindowButtonLayoutContent::Custom);
+                                            .button_layout =
+                                            value.map(settings::WindowButtonLayoutContent::Custom);
                                     },
                                 }),
                                 metadata: Some(Box::new(SettingsFieldMetadata {
                                     placeholder: Some("close:minimize,maximize"),
                                     ..Default::default()
                                 })),
-                            },
-                        ],
+                            }]
+                        }
                     })
                     .collect(),
             }),
@@ -3982,487 +2371,179 @@ fn window_and_layout_page() -> SettingsPage {
     fn tab_bar_section() -> [SettingsPageItem; 9] {
         [
             SettingsPageItem::SectionHeader(n!("Tab Bar")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Tab Bar"),
-                description: n!("Show the tab bar in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("tab_bar.show"),
-                    pick: |settings_content| settings_content.tab_bar.as_ref()?.show.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.tab_bar.get_or_insert_default().show = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Git Status In Tabs"),
-                description: n!("Show the Git file status on a tab item."),
-                field: Box::new(SettingField {
-                    json_path: Some("tabs.git_status"),
-                    pick: |settings_content| settings_content.tabs.as_ref()?.git_status.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.tabs.get_or_insert_default().git_status = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show File Icons In Tabs"),
-                description: n!("Show the file icon for a tab."),
-                field: Box::new(SettingField {
-                    json_path: Some("tabs.file_icons"),
-                    pick: |settings_content| settings_content.tabs.as_ref()?.file_icons.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.tabs.get_or_insert_default().file_icons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Tab Close Position"),
-                description: n!("Position of the close button in a tab."),
-                field: Box::new(SettingField {
-                    json_path: Some("tabs.close_position"),
-                    pick: |settings_content| {
-                        settings_content.tabs.as_ref()?.close_position.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.tabs.get_or_insert_default().close_position = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show Tab Bar"),
+                n!("Show the tab bar in the editor."),
+                settings_field!("tab_bar.show", tab_bar => show),
+                USER,
+            ),
+            setting(
+                n!("Show Git Status In Tabs"),
+                n!("Show the Git file status on a tab item."),
+                settings_field!("tabs.git_status", tabs => git_status),
+                USER,
+            ),
+            setting(
+                n!("Show File Icons In Tabs"),
+                n!("Show the file icon for a tab."),
+                settings_field!("tabs.file_icons", tabs => file_icons),
+                USER,
+            ),
+            setting(
+                n!("Tab Close Position"),
+                n!("Position of the close button in a tab."),
+                settings_field!("tabs.close_position", tabs => close_position),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: n!("Maximum Tabs"),
                 description: n!("Maximum open tabs in a pane. Will not close an unsaved tab."),
                 // todo(settings_ui): The default for this value is null and it's use in code
                 // is complex, so I'm going to come back to this later
-                field: Box::new(
-                    SettingField {
-                        json_path: Some("max_tabs"),
-                        pick: |settings_content| settings_content.workspace.max_tabs.as_ref(),
-                        write: |settings_content, value, _| {
-                            settings_content.workspace.max_tabs = value;
-                        },
-                    }
-                    .unimplemented(),
-                ),
+                field: Box::new(settings_field!("max_tabs", workspace.max_tabs).unimplemented()),
                 metadata: None,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Navigation History Buttons"),
-                description: n!("Show the navigation history buttons in the tab bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("tab_bar.show_nav_history_buttons"),
-                    pick: |settings_content| {
-                        settings_content
-                            .tab_bar
-                            .as_ref()?
-                            .show_nav_history_buttons
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .tab_bar
-                            .get_or_insert_default()
-                            .show_nav_history_buttons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Tab Bar Buttons"),
-                description: n!("Show the tab bar buttons (New, Split Pane, Zoom)."),
-                field: Box::new(SettingField {
-                    json_path: Some("tab_bar.show_tab_bar_buttons"),
-                    pick: |settings_content| {
-                        settings_content
-                            .tab_bar
-                            .as_ref()?
-                            .show_tab_bar_buttons
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .tab_bar
-                            .get_or_insert_default()
-                            .show_tab_bar_buttons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Pinned Tabs Layout"),
-                description: n!("Show pinned tabs in a separate row above unpinned tabs."),
-                field: Box::new(SettingField {
-                    json_path: Some("tab_bar.show_pinned_tabs_in_separate_row"),
-                    pick: |settings_content| {
-                        settings_content
-                            .tab_bar
-                            .as_ref()?
-                            .show_pinned_tabs_in_separate_row
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .tab_bar
-                            .get_or_insert_default()
-                            .show_pinned_tabs_in_separate_row = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show Navigation History Buttons"),
+                n!("Show the navigation history buttons in the tab bar."),
+                settings_field!("tab_bar.show_nav_history_buttons", tab_bar => show_nav_history_buttons),
+                USER,
+            ),
+            setting(
+                n!("Show Tab Bar Buttons"),
+                n!("Show the tab bar buttons (New, Split Pane, Zoom)."),
+                settings_field!("tab_bar.show_tab_bar_buttons", tab_bar => show_tab_bar_buttons),
+                USER,
+            ),
+            setting(
+                n!("Pinned Tabs Layout"),
+                n!("Show pinned tabs in a separate row above unpinned tabs."),
+                settings_field!("tab_bar.show_pinned_tabs_in_separate_row", tab_bar => show_pinned_tabs_in_separate_row),
+                USER,
+            ),
         ]
     }
 
     fn tab_settings_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader(n!("Tab Settings")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Activate On Close"),
-                description: n!("What to do after closing the current tab."),
-                field: Box::new(SettingField {
-                    json_path: Some("tabs.activate_on_close"),
-                    pick: |settings_content| {
-                        settings_content.tabs.as_ref()?.activate_on_close.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .tabs
-                            .get_or_insert_default()
-                            .activate_on_close = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Tab Show Diagnostics"),
-                description: n!(
-                    "Which files containing diagnostic errors/warnings to mark in the tabs."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("tabs.show_diagnostics"),
-                    pick: |settings_content| {
-                        settings_content.tabs.as_ref()?.show_diagnostics.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .tabs
-                            .get_or_insert_default()
-                            .show_diagnostics = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Close Button"),
-                description: n!("Controls the appearance behavior of the tab's close button."),
-                field: Box::new(SettingField {
-                    json_path: Some("tabs.show_close_button"),
-                    pick: |settings_content| {
-                        settings_content.tabs.as_ref()?.show_close_button.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .tabs
-                            .get_or_insert_default()
-                            .show_close_button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Activate On Close"),
+                n!("What to do after closing the current tab."),
+                settings_field!("tabs.activate_on_close", tabs => activate_on_close),
+                USER,
+            ),
+            setting(
+                n!("Tab Show Diagnostics"),
+                n!("Which files containing diagnostic errors/warnings to mark in the tabs."),
+                settings_field!("tabs.show_diagnostics", tabs => show_diagnostics),
+                USER,
+            ),
+            setting(
+                n!("Show Close Button"),
+                n!("Controls the appearance behavior of the tab's close button."),
+                settings_field!("tabs.show_close_button", tabs => show_close_button),
+                USER,
+            ),
         ]
     }
 
     fn preview_tabs_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader(n!("Preview Tabs")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Preview Tabs Enabled"),
-                description: n!("Show opened editors as preview tabs."),
-                field: Box::new(SettingField {
-                    json_path: Some("preview_tabs.enabled"),
-                    pick: |settings_content| {
-                        settings_content.preview_tabs.as_ref()?.enabled.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .preview_tabs
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Preview From Project Panel"),
-                description: n!(
+            setting(
+                n!("Preview Tabs Enabled"),
+                n!("Show opened editors as preview tabs."),
+                settings_field!("preview_tabs.enabled", preview_tabs => enabled),
+                USER,
+            ),
+            setting(
+                n!("Enable Preview From Project Panel"),
+                n!(
                     "Whether to open tabs in preview mode when opened from the project panel with a single click or the Open action."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("preview_tabs.enable_preview_from_project_panel"),
-                    pick: |settings_content| {
-                        settings_content
-                            .preview_tabs
-                            .as_ref()?
-                            .enable_preview_from_project_panel
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .preview_tabs
-                            .get_or_insert_default()
-                            .enable_preview_from_project_panel = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Preview From File Finder"),
-                description: n!(
-                    "Whether to open tabs in preview mode when selected from the file finder."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("preview_tabs.enable_preview_from_file_finder"),
-                    pick: |settings_content| {
-                        settings_content
-                            .preview_tabs
-                            .as_ref()?
-                            .enable_preview_from_file_finder
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .preview_tabs
-                            .get_or_insert_default()
-                            .enable_preview_from_file_finder = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Preview From Multibuffer"),
-                description: n!(
-                    "Whether to open tabs in preview mode when opened from a multibuffer."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("preview_tabs.enable_preview_from_multibuffer"),
-                    pick: |settings_content| {
-                        settings_content
-                            .preview_tabs
-                            .as_ref()?
-                            .enable_preview_from_multibuffer
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .preview_tabs
-                            .get_or_insert_default()
-                            .enable_preview_from_multibuffer = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Preview Multibuffer From Code Navigation"),
-                description: n!(
+                settings_field!("preview_tabs.enable_preview_from_project_panel", preview_tabs => enable_preview_from_project_panel),
+                USER,
+            ),
+            setting(
+                n!("Enable Preview From File Finder"),
+                n!("Whether to open tabs in preview mode when selected from the file finder."),
+                settings_field!("preview_tabs.enable_preview_from_file_finder", preview_tabs => enable_preview_from_file_finder),
+                USER,
+            ),
+            setting(
+                n!("Enable Preview From Multibuffer"),
+                n!("Whether to open tabs in preview mode when opened from a multibuffer."),
+                settings_field!("preview_tabs.enable_preview_from_multibuffer", preview_tabs => enable_preview_from_multibuffer),
+                USER,
+            ),
+            setting(
+                n!("Enable Preview Multibuffer From Code Navigation"),
+                n!(
                     "Whether to open tabs in preview mode when code navigation is used to open a multibuffer."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("preview_tabs.enable_preview_multibuffer_from_code_navigation"),
-                    pick: |settings_content| {
-                        settings_content
-                            .preview_tabs
-                            .as_ref()?
-                            .enable_preview_multibuffer_from_code_navigation
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .preview_tabs
-                            .get_or_insert_default()
-                            .enable_preview_multibuffer_from_code_navigation = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Preview File From Code Navigation"),
-                description: n!(
+                settings_field!("preview_tabs.enable_preview_multibuffer_from_code_navigation", preview_tabs => enable_preview_multibuffer_from_code_navigation),
+                USER,
+            ),
+            setting(
+                n!("Enable Preview File From Code Navigation"),
+                n!(
                     "Whether to open tabs in preview mode when code navigation is used to open a single file."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("preview_tabs.enable_preview_file_from_code_navigation"),
-                    pick: |settings_content| {
-                        settings_content
-                            .preview_tabs
-                            .as_ref()?
-                            .enable_preview_file_from_code_navigation
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .preview_tabs
-                            .get_or_insert_default()
-                            .enable_preview_file_from_code_navigation = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Keep Preview On Code Navigation"),
-                description: n!(
+                settings_field!("preview_tabs.enable_preview_file_from_code_navigation", preview_tabs => enable_preview_file_from_code_navigation),
+                USER,
+            ),
+            setting(
+                n!("Enable Keep Preview On Code Navigation"),
+                n!(
                     "Whether to keep tabs in preview mode when code navigation is used to navigate away from them. If `enable_preview_file_from_code_navigation` or `enable_preview_multibuffer_from_code_navigation` is also true, the new tab may replace the existing one."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("preview_tabs.enable_keep_preview_on_code_navigation"),
-                    pick: |settings_content| {
-                        settings_content
-                            .preview_tabs
-                            .as_ref()?
-                            .enable_keep_preview_on_code_navigation
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .preview_tabs
-                            .get_or_insert_default()
-                            .enable_keep_preview_on_code_navigation = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("preview_tabs.enable_keep_preview_on_code_navigation", preview_tabs => enable_keep_preview_on_code_navigation),
+                USER,
+            ),
         ]
     }
 
     fn layout_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader(n!("Layout")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Bottom Dock Layout"),
-                description: n!("Layout mode for the bottom dock."),
-                field: Box::new(SettingField {
-                    json_path: Some("bottom_dock_layout"),
-                    pick: |settings_content| settings_content.workspace.bottom_dock_layout.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.bottom_dock_layout = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Bottom Dock Layout"),
+                n!("Layout mode for the bottom dock."),
+                settings_field!("bottom_dock_layout", workspace.bottom_dock_layout),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: n!("Centered Layout Left Padding"),
                 description: n!("Left padding for centered layout."),
-                field: Box::new(SettingField {
-                    json_path: Some("centered_layout.left_padding"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .centered_layout
-                            .as_ref()?
-                            .left_padding
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .centered_layout
-                            .get_or_insert_default()
-                            .left_padding = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("centered_layout.left_padding", workspace.centered_layout => left_padding),
+                ),
                 metadata: None,
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: n!("Centered Layout Right Padding"),
                 description: n!("Right padding for centered layout."),
-                field: Box::new(SettingField {
-                    json_path: Some("centered_layout.right_padding"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .centered_layout
-                            .as_ref()?
-                            .right_padding
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .centered_layout
-                            .get_or_insert_default()
-                            .right_padding = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("centered_layout.right_padding", workspace.centered_layout => right_padding),
+                ),
                 metadata: None,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Focus Follows Mouse"),
-                description: n!("Whether to change focus to a pane when the mouse hovers over it."),
-                field: Box::new(SettingField {
-                    json_path: Some("focus_follows_mouse.enabled"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .focus_follows_mouse
-                            .as_ref()
-                            .and_then(|s| s.enabled.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .focus_follows_mouse
-                            .get_or_insert_default()
-                            .enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Focus Follows Mouse Debounce ms"),
-                description: n!("Amount of time to wait before changing focus."),
-                field: Box::new(SettingField {
-                    json_path: Some("focus_follows_mouse.debounce_ms"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .focus_follows_mouse
-                            .as_ref()
-                            .and_then(|s| s.debounce_ms.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .focus_follows_mouse
-                            .get_or_insert_default()
-                            .debounce_ms = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Focus Follows Mouse"),
+                n!("Whether to change focus to a pane when the mouse hovers over it."),
+                settings_field!("focus_follows_mouse.enabled", workspace.focus_follows_mouse => enabled),
+                USER,
+            ),
+            setting(
+                n!("Focus Follows Mouse Debounce ms"),
+                n!("Amount of time to wait before changing focus."),
+                settings_field!("focus_follows_mouse.debounce_ms", workspace.focus_follows_mouse => debounce_ms),
+                USER,
+            ),
         ]
     }
 
@@ -4471,7 +2552,9 @@ fn window_and_layout_page() -> SettingsPage {
             SettingsPageItem::SectionHeader(n!("Window")),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Title Format"),
-                description: n!("Window title template. Available variables are `${projectName}`, `${fileName}`, `${filePath}`, `${relativePath}`, `${fileStem}`, `${remoteName}`, `${remoteHost}`, `${appName}`, `${branch}`, and `${separator}`. `${separator}` is omitted when adjacent variables are empty, but literal text is preserved. If the template renders to nothing, the default template is used instead."),
+                description: n!(
+                    "Window title template. Available variables are `${projectName}`, `${fileName}`, `${filePath}`, `${relativePath}`, `${fileStem}`, `${remoteName}`, `${remoteHost}`, `${appName}`, `${branch}`, and `${separator}`. `${separator}` is omitted when adjacent variables are empty, but literal text is preserved. If the template renders to nothing, the default template is used instead."
+                ),
                 field: Box::new(SettingField {
                     json_path: Some("window_title_format"),
                     pick: |settings_content| {
@@ -4490,16 +2573,13 @@ fn window_and_layout_page() -> SettingsPage {
             }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Title Separator"),
-                description: n!("String substituted for `${separator}` in the window title format. Include any surrounding whitespace in the value."),
-                field: Box::new(SettingField {
-                    json_path: Some("window_title_separator"),
-                    pick: |settings_content| {
-                        settings_content.workspace.window_title_separator.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.window_title_separator = value;
-                    },
-                }),
+                description: n!(
+                    "String substituted for `${separator}` in the window title format. Include any surrounding whitespace in the value."
+                ),
+                field: Box::new(settings_field!(
+                    "window_title_separator",
+                    workspace.window_title_separator
+                )),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     placeholder: Some(" — "),
                     ..Default::default()
@@ -4507,177 +2587,80 @@ fn window_and_layout_page() -> SettingsPage {
                 files: USER,
             }),
             // todo(settings_ui): Should we filter by platform.as_ref()?
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Use System Window Tabs"),
-                description: n!("(macOS only) whether to allow Windows to tab together."),
-                field: Box::new(SettingField {
-                    json_path: Some("use_system_window_tabs"),
-                    pick: |settings_content| {
-                        settings_content.workspace.use_system_window_tabs.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.use_system_window_tabs = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Fullscreen Mode"),
-                description: n!(
-                    "(macOS only) which fullscreen mode the toggle fullscreen action enters."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("fullscreen_mode"),
-                    pick: |settings_content| settings_content.workspace.fullscreen_mode.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.fullscreen_mode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Window Decorations"),
-                description: n!(
-                    "(Linux only) whether Wu or your compositor should draw window decorations."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("window_decorations"),
-                    pick: |settings_content| settings_content.workspace.window_decorations.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.window_decorations = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Use System Window Tabs"),
+                n!("(macOS only) whether to allow Windows to tab together."),
+                settings_field!("use_system_window_tabs", workspace.use_system_window_tabs),
+                USER,
+            ),
+            setting(
+                n!("Fullscreen Mode"),
+                n!("(macOS only) which fullscreen mode the toggle fullscreen action enters."),
+                settings_field!("fullscreen_mode", workspace.fullscreen_mode),
+                USER,
+            ),
+            setting(
+                n!("Window Decorations"),
+                n!("(Linux only) whether Wu or your compositor should draw window decorations."),
+                settings_field!("window_decorations", workspace.window_decorations),
+                USER,
+            ),
         ]
     }
 
     fn pane_modifiers_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Pane Modifiers")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Inactive Opacity"),
-                description: n!("Opacity of inactive panels (0.0 - 1.0)."),
-                field: Box::new(SettingField {
-                    json_path: Some("active_pane_modifiers.inactive_opacity"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .active_pane_modifiers
-                            .as_ref()?
-                            .inactive_opacity
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .active_pane_modifiers
-                            .get_or_insert_default()
-                            .inactive_opacity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Border Size"),
-                description: n!("Size of the border surrounding the active pane."),
-                field: Box::new(SettingField {
-                    json_path: Some("active_pane_modifiers.border_size"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .active_pane_modifiers
-                            .as_ref()?
-                            .border_size
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .workspace
-                            .active_pane_modifiers
-                            .get_or_insert_default()
-                            .border_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Zoomed Padding"),
-                description: n!("Show padding for zoomed panes."),
-                field: Box::new(SettingField {
-                    json_path: Some("zoomed_padding"),
-                    pick: |settings_content| settings_content.workspace.zoomed_padding.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.zoomed_padding = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Close Panel on Toggle"),
-                description: n!(
+            setting(
+                n!("Inactive Opacity"),
+                n!("Opacity of inactive panels (0.0 - 1.0)."),
+                settings_field!("active_pane_modifiers.inactive_opacity", workspace.active_pane_modifiers => inactive_opacity),
+                USER,
+            ),
+            setting(
+                n!("Border Size"),
+                n!("Size of the border surrounding the active pane."),
+                settings_field!("active_pane_modifiers.border_size", workspace.active_pane_modifiers => border_size),
+                USER,
+            ),
+            setting(
+                n!("Zoomed Padding"),
+                n!("Show padding for zoomed panes."),
+                settings_field!("zoomed_padding", workspace.zoomed_padding),
+                USER,
+            ),
+            setting(
+                n!("Close Panel on Toggle"),
+                n!(
                     "Whether invoking a panel's ToggleFocus action while it's already focused closes the panel, instead of just moving focus back to the editor."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("close_panel_on_toggle"),
-                    pick: |settings_content| {
-                        settings_content.workspace.close_panel_on_toggle.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.close_panel_on_toggle = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("close_panel_on_toggle", workspace.close_panel_on_toggle),
+                USER,
+            ),
         ]
     }
 
     fn pane_split_direction_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Pane Split Direction")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Vertical Split Direction"),
-                description: n!("Direction to split vertically."),
-                field: Box::new(SettingField {
-                    json_path: Some("pane_split_direction_vertical"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .pane_split_direction_vertical
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.pane_split_direction_vertical = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Horizontal Split Direction"),
-                description: n!("Direction to split horizontally."),
-                field: Box::new(SettingField {
-                    json_path: Some("pane_split_direction_horizontal"),
-                    pick: |settings_content| {
-                        settings_content
-                            .workspace
-                            .pane_split_direction_horizontal
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.pane_split_direction_horizontal = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Vertical Split Direction"),
+                n!("Direction to split vertically."),
+                settings_field!(
+                    "pane_split_direction_vertical",
+                    workspace.pane_split_direction_vertical
+                ),
+                USER,
+            ),
+            setting(
+                n!("Horizontal Split Direction"),
+                n!("Direction to split horizontally."),
+                settings_field!(
+                    "pane_split_direction_horizontal",
+                    workspace.pane_split_direction_horizontal
+                ),
+                USER,
+            ),
         ]
     }
 
@@ -4702,41 +2685,18 @@ fn panels_page() -> SettingsPage {
     fn project_panel_section() -> [SettingsPageItem; 31] {
         [
             SettingsPageItem::SectionHeader(n!("Project Panel")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Project Panel Dock"),
-                description: n!("Where to dock the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.dock"),
-                    pick: |settings_content| settings_content.project_panel.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.project_panel.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Project Panel Default Width"),
-                description: n!("Default width of the project panel in pixels."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.default_width"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .default_width
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .default_width = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Project Panel Dock"),
+                n!("Where to dock the project panel."),
+                settings_field!("project_panel.dock", project_panel => dock),
+                USER,
+            ),
+            setting(
+                n!("Project Panel Default Width"),
+                n!("Default width of the project panel in pixels."),
+                settings_field!("project_panel.default_width", project_panel => default_width),
+                USER,
+            ),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
                     title: n!("Project Panel Title Tooltips Delay"),
@@ -4838,224 +2798,70 @@ fn panels_page() -> SettingsPage {
                     })
                     .collect(),
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hide .gitignore"),
-                description: n!("Whether to hide the gitignore entries in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.hide_gitignore"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .hide_gitignore
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .hide_gitignore = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Entry Spacing"),
-                description: n!("Spacing between worktree entries in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.entry_spacing"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .entry_spacing
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .entry_spacing = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("File Icons"),
-                description: n!("Show file icons in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.file_icons"),
-                    pick: |settings_content| {
-                        settings_content.project_panel.as_ref()?.file_icons.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .file_icons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Folder Indicator"),
-                description: n!("What to show for directories in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.folder_indicator"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .folder_indicator
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .folder_indicator = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Status"),
-                description: n!("Show the Git status in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.git_status"),
-                    pick: |settings_content| {
-                        settings_content.project_panel.as_ref()?.git_status.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .git_status = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Indent Size"),
-                description: n!("Amount of indentation for nested items."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.indent_size"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .indent_size
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .indent_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Reveal Entries"),
-                description: n!(
+            setting(
+                n!("Hide .gitignore"),
+                n!("Whether to hide the gitignore entries in the project panel."),
+                settings_field!("project_panel.hide_gitignore", project_panel => hide_gitignore),
+                USER,
+            ),
+            setting(
+                n!("Entry Spacing"),
+                n!("Spacing between worktree entries in the project panel."),
+                settings_field!("project_panel.entry_spacing", project_panel => entry_spacing),
+                USER,
+            ),
+            setting(
+                n!("File Icons"),
+                n!("Show file icons in the project panel."),
+                settings_field!("project_panel.file_icons", project_panel => file_icons),
+                USER,
+            ),
+            setting(
+                n!("Folder Indicator"),
+                n!("What to show for directories in the project panel."),
+                settings_field!("project_panel.folder_indicator", project_panel => folder_indicator),
+                USER,
+            ),
+            setting(
+                n!("Git Status"),
+                n!("Show the Git status in the project panel."),
+                settings_field!("project_panel.git_status", project_panel => git_status),
+                USER,
+            ),
+            setting(
+                n!("Indent Size"),
+                n!("Amount of indentation for nested items."),
+                settings_field!("project_panel.indent_size", project_panel => indent_size),
+                USER,
+            ),
+            setting(
+                n!("Auto Reveal Entries"),
+                n!(
                     "Whether to reveal entries in the project panel automatically when a corresponding project entry becomes active."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.auto_reveal_entries"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .auto_reveal_entries
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .auto_reveal_entries = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Starts Open"),
-                description: n!("Whether the project panel should open on startup."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.starts_open"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .starts_open
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .starts_open = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Fold Directories"),
-                description: n!(
+                settings_field!("project_panel.auto_reveal_entries", project_panel => auto_reveal_entries),
+                USER,
+            ),
+            setting(
+                n!("Starts Open"),
+                n!("Whether the project panel should open on startup."),
+                settings_field!("project_panel.starts_open", project_panel => starts_open),
+                USER,
+            ),
+            setting(
+                n!("Auto Fold Directories"),
+                n!(
                     "Whether to fold directories automatically and show compact folders when a directory has only one subdirectory inside."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.auto_fold_dirs"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .auto_fold_dirs
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .auto_fold_dirs = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Bold Folder Labels"),
-                description: n!(
-                    "Whether to show folder names with bold text in the project panel."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.bold_folder_labels"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .bold_folder_labels
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .bold_folder_labels = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("project_panel.auto_fold_dirs", project_panel => auto_fold_dirs),
+                USER,
+            ),
+            setting(
+                n!("Bold Folder Labels"),
+                n!("Whether to show folder names with bold text in the project panel."),
+                settings_field!("project_panel.bold_folder_labels", project_panel => bold_folder_labels),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Show Scrollbar"),
                 description: n!("Show the scrollbar in the project panel."),
@@ -5084,236 +2890,73 @@ fn panels_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Horizontal Scroll"),
-                description: n!(
+            setting(
+                n!("Horizontal Scroll"),
+                n!(
                     "Whether to allow horizontal scrolling in the project panel. When disabled, the view is always locked to the leftmost position and long file names are clipped."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.scrollbar.horizontal_scroll"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .scrollbar
-                            .as_ref()?
-                            .horizontal_scroll
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .scrollbar
-                            .get_or_insert_default()
-                            .horizontal_scroll = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Diagnostics"),
-                description: n!(
+                settings_field!("project_panel.scrollbar.horizontal_scroll", project_panel => scrollbar => horizontal_scroll),
+                USER,
+            ),
+            setting(
+                n!("Show Diagnostics"),
+                n!(
                     "Which files containing diagnostic errors/warnings to mark in the project panel."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.show_diagnostics"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .show_diagnostics
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .show_diagnostics = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Diagnostic Badges"),
-                description: n!(
-                    "Show error and warning count badges next to file names in the project panel."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.diagnostic_badges"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .diagnostic_badges
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .diagnostic_badges = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Status Indicator"),
-                description: n!(
-                    "Show a git status indicator next to file names in the project panel."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.git_status_indicator"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .git_status_indicator
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .git_status_indicator = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sticky Scroll"),
-                description: n!("Whether to stick parent directories at top of the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.sticky_scroll"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .sticky_scroll
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .sticky_scroll = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("project_panel.show_diagnostics", project_panel => show_diagnostics),
+                USER,
+            ),
+            setting(
+                n!("Diagnostic Badges"),
+                n!("Show error and warning count badges next to file names in the project panel."),
+                settings_field!("project_panel.diagnostic_badges", project_panel => diagnostic_badges),
+                USER,
+            ),
+            setting(
+                n!("Git Status Indicator"),
+                n!("Show a git status indicator next to file names in the project panel."),
+                settings_field!("project_panel.git_status_indicator", project_panel => git_status_indicator),
+                USER,
+            ),
+            setting(
+                n!("Sticky Scroll"),
+                n!("Whether to stick parent directories at top of the project panel."),
+                settings_field!("project_panel.sticky_scroll", project_panel => sticky_scroll),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: n!("Show Indent Guides"),
                 description: n!("Show indent guides in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.indent_guides.show"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .indent_guides
-                            .as_ref()?
-                            .show
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .indent_guides
-                            .get_or_insert_default()
-                            .show = value;
-                    },
-                }),
-                metadata: None,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Drag and Drop"),
-                description: n!("Whether to enable drag-and-drop operations in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.drag_and_drop"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .drag_and_drop
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .drag_and_drop = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hide Root"),
-                description: n!(
-                    "Whether to hide the root entry when only one folder is open in the window."
+                field: Box::new(
+                    settings_field!("project_panel.indent_guides.show", project_panel => indent_guides => show),
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.hide_root"),
-                    pick: |settings_content| {
-                        settings_content.project_panel.as_ref()?.hide_root.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .hide_root = value;
-                    },
-                }),
                 metadata: None,
-                files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hide Hidden"),
-                description: n!("Whether to hide the hidden entries in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.hide_hidden"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .hide_hidden
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .hide_hidden = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sort Mode"),
-                description: n!("Sort order for entries in the project panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.sort_mode"),
-                    pick: |settings_content| {
-                        settings_content.project_panel.as_ref()?.sort_mode.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .sort_mode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Drag and Drop"),
+                n!("Whether to enable drag-and-drop operations in the project panel."),
+                settings_field!("project_panel.drag_and_drop", project_panel => drag_and_drop),
+                USER,
+            ),
+            setting(
+                n!("Hide Root"),
+                n!("Whether to hide the root entry when only one folder is open in the window."),
+                settings_field!("project_panel.hide_root", project_panel => hide_root),
+                USER,
+            ),
+            setting(
+                n!("Hide Hidden"),
+                n!("Whether to hide the hidden entries in the project panel."),
+                settings_field!("project_panel.hide_hidden", project_panel => hide_hidden),
+                USER,
+            ),
+            setting(
+                n!("Sort Mode"),
+                n!("Sort order for entries in the project panel."),
+                settings_field!("project_panel.sort_mode", project_panel => sort_mode),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Sort Order"),
                 description: n!(
@@ -5334,122 +2977,37 @@ fn panels_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Open Mode"),
-                description: n!("Whether files open with a single click or a double click."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.open_mode"),
-                    pick: |settings_content| {
-                        settings_content.project_panel.as_ref()?.open_mode.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .open_mode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Open Files On Create"),
-                description: n!("Whether to automatically open newly created files in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.auto_open.on_create"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .auto_open
-                            .as_ref()?
-                            .on_create
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .auto_open
-                            .get_or_insert_default()
-                            .on_create = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Open Files On Paste"),
-                description: n!(
-                    "Whether to automatically open files after pasting or duplicating them."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.auto_open.on_paste"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .auto_open
-                            .as_ref()?
-                            .on_paste
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .auto_open
-                            .get_or_insert_default()
-                            .on_paste = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Open Files On Drop"),
-                description: n!(
-                    "Whether to automatically open files dropped from external sources."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("project_panel.auto_open.on_drop"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project_panel
-                            .as_ref()?
-                            .auto_open
-                            .as_ref()?
-                            .on_drop
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project_panel
-                            .get_or_insert_default()
-                            .auto_open
-                            .get_or_insert_default()
-                            .on_drop = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Open Mode"),
+                n!("Whether files open with a single click or a double click."),
+                settings_field!("project_panel.open_mode", project_panel => open_mode),
+                USER,
+            ),
+            setting(
+                n!("Auto Open Files On Create"),
+                n!("Whether to automatically open newly created files in the editor."),
+                settings_field!("project_panel.auto_open.on_create", project_panel => auto_open => on_create),
+                USER,
+            ),
+            setting(
+                n!("Auto Open Files On Paste"),
+                n!("Whether to automatically open files after pasting or duplicating them."),
+                settings_field!("project_panel.auto_open.on_paste", project_panel => auto_open => on_paste),
+                USER,
+            ),
+            setting(
+                n!("Auto Open Files On Drop"),
+                n!("Whether to automatically open files dropped from external sources."),
+                settings_field!("project_panel.auto_open.on_drop", project_panel => auto_open => on_drop),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Hidden Files"),
                 description: n!(
                     "Globs to match files that will be considered \"hidden\" and can be hidden from the project panel."
                 ),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("hidden_files"),
-                        pick: |settings_content| {
-                            settings_content.project.worktree.hidden_files.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content.project.worktree.hidden_files = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("hidden_files", project.worktree.hidden_files).unimplemented(),
                 ),
                 metadata: None,
                 files: USER,
@@ -5460,692 +3018,249 @@ fn panels_page() -> SettingsPage {
     fn terminal_panel_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Terminal Panel")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Terminal Dock"),
-                description: n!("Where to dock the terminal panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.dock"),
-                    pick: |settings_content| settings_content.terminal.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.terminal.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Starts Open"),
-                description: n!("Whether the terminal panel should open on startup."),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.starts_open"),
-                    pick: |settings_content| {
-                        settings_content.terminal.as_ref()?.starts_open.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .starts_open = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Terminal Panel Flexible Sizing"),
-                description: n!(
+            setting(
+                n!("Terminal Dock"),
+                n!("Where to dock the terminal panel."),
+                settings_field!("terminal.dock", terminal => dock),
+                USER,
+            ),
+            setting(
+                n!("Starts Open"),
+                n!("Whether the terminal panel should open on startup."),
+                settings_field!("terminal.starts_open", terminal => starts_open),
+                USER,
+            ),
+            setting(
+                n!("Terminal Panel Flexible Sizing"),
+                n!(
                     "Whether the terminal panel should use flexible (proportional) sizing when docked to the left or right."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.flexible"),
-                    pick: |settings_content| settings_content.terminal.as_ref()?.flexible.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.terminal.get_or_insert_default().flexible = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Count Badge"),
-                description: n!(
-                    "Show a badge on the terminal panel icon with the count of open terminals."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.show_count_badge"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .show_count_badge
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .show_count_badge = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("terminal.flexible", terminal => flexible),
+                USER,
+            ),
+            setting(
+                n!("Show Count Badge"),
+                n!("Show a badge on the terminal panel icon with the count of open terminals."),
+                settings_field!("terminal.show_count_badge", terminal => show_count_badge),
+                USER,
+            ),
         ]
     }
 
     fn search_panel_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader(n!("Search Panel")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Search Panel Button"),
-                description: n!("Show the search panel button in the activity bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("search_panel.button"),
-                    pick: |settings_content| {
-                        settings_content.search_panel.as_ref()?.button.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.search_panel.get_or_insert_default().button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Search Panel Dock"),
-                description: n!("Where to dock the search panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("search_panel.dock"),
-                    pick: |settings_content| settings_content.search_panel.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.search_panel.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Search Panel Default Width"),
-                description: n!("Default width of the search panel in pixels."),
-                field: Box::new(SettingField {
-                    json_path: Some("search_panel.default_width"),
-                    pick: |settings_content| {
-                        settings_content
-                            .search_panel
-                            .as_ref()?
-                            .default_width
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .search_panel
-                            .get_or_insert_default()
-                            .default_width = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Search Panel Button"),
+                n!("Show the search panel button in the activity bar."),
+                settings_field!("search_panel.button", search_panel => button),
+                USER,
+            ),
+            setting(
+                n!("Search Panel Dock"),
+                n!("Where to dock the search panel."),
+                settings_field!("search_panel.dock", search_panel => dock),
+                USER,
+            ),
+            setting(
+                n!("Search Panel Default Width"),
+                n!("Default width of the search panel in pixels."),
+                settings_field!("search_panel.default_width", search_panel => default_width),
+                USER,
+            ),
         ]
     }
 
     fn outline_panel_section() -> [SettingsPageItem; 12] {
         [
             SettingsPageItem::SectionHeader(n!("Outline Panel")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Outline Panel Button"),
-                description: n!("Show the outline panel button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.button"),
-                    pick: |settings_content| {
-                        settings_content.outline_panel.as_ref()?.button.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Outline Panel Dock"),
-                description: n!("Where to dock the outline panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.dock"),
-                    pick: |settings_content| settings_content.outline_panel.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.outline_panel.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Outline Panel Default Width"),
-                description: n!("Default width of the outline panel in pixels."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.default_width"),
-                    pick: |settings_content| {
-                        settings_content
-                            .outline_panel
-                            .as_ref()?
-                            .default_width
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .default_width = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("File Icons"),
-                description: n!("Show file icons in the outline panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.file_icons"),
-                    pick: |settings_content| {
-                        settings_content.outline_panel.as_ref()?.file_icons.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .file_icons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Folder Indicator"),
-                description: n!("What to show for directories in the outline panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.folder_indicator"),
-                    pick: |settings_content| {
-                        settings_content
-                            .outline_panel
-                            .as_ref()?
-                            .folder_indicator
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .folder_indicator = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Status"),
-                description: n!("Show the Git status in the outline panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.git_status"),
-                    pick: |settings_content| {
-                        settings_content.outline_panel.as_ref()?.git_status.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .git_status = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Indent Size"),
-                description: n!("Amount of indentation for nested items."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.indent_size"),
-                    pick: |settings_content| {
-                        settings_content
-                            .outline_panel
-                            .as_ref()?
-                            .indent_size
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .indent_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Reveal Entries"),
-                description: n!(
-                    "Whether to reveal when a corresponding outline entry becomes active."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.auto_reveal_entries"),
-                    pick: |settings_content| {
-                        settings_content
-                            .outline_panel
-                            .as_ref()?
-                            .auto_reveal_entries
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .auto_reveal_entries = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Fold Directories"),
-                description: n!(
+            setting(
+                n!("Outline Panel Button"),
+                n!("Show the outline panel button in the status bar."),
+                settings_field!("outline_panel.button", outline_panel => button),
+                USER,
+            ),
+            setting(
+                n!("Outline Panel Dock"),
+                n!("Where to dock the outline panel."),
+                settings_field!("outline_panel.dock", outline_panel => dock),
+                USER,
+            ),
+            setting(
+                n!("Outline Panel Default Width"),
+                n!("Default width of the outline panel in pixels."),
+                settings_field!("outline_panel.default_width", outline_panel => default_width),
+                USER,
+            ),
+            setting(
+                n!("File Icons"),
+                n!("Show file icons in the outline panel."),
+                settings_field!("outline_panel.file_icons", outline_panel => file_icons),
+                USER,
+            ),
+            setting(
+                n!("Folder Indicator"),
+                n!("What to show for directories in the outline panel."),
+                settings_field!("outline_panel.folder_indicator", outline_panel => folder_indicator),
+                USER,
+            ),
+            setting(
+                n!("Git Status"),
+                n!("Show the Git status in the outline panel."),
+                settings_field!("outline_panel.git_status", outline_panel => git_status),
+                USER,
+            ),
+            setting(
+                n!("Indent Size"),
+                n!("Amount of indentation for nested items."),
+                settings_field!("outline_panel.indent_size", outline_panel => indent_size),
+                USER,
+            ),
+            setting(
+                n!("Auto Reveal Entries"),
+                n!("Whether to reveal when a corresponding outline entry becomes active."),
+                settings_field!("outline_panel.auto_reveal_entries", outline_panel => auto_reveal_entries),
+                USER,
+            ),
+            setting(
+                n!("Auto Fold Directories"),
+                n!(
                     "Whether to fold directories automatically when a directory contains only one subdirectory."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.auto_fold_dirs"),
-                    pick: |settings_content| {
-                        settings_content
-                            .outline_panel
-                            .as_ref()?
-                            .auto_fold_dirs
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .auto_fold_dirs = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("outline_panel.auto_fold_dirs", outline_panel => auto_fold_dirs),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 files: USER,
                 title: n!("Show Indent Guides"),
                 description: n!("When to show indent guides in the outline panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.indent_guides.show"),
-                    pick: |settings_content| {
-                        settings_content
-                            .outline_panel
-                            .as_ref()?
-                            .indent_guides
-                            .as_ref()?
-                            .show
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .indent_guides
-                            .get_or_insert_default()
-                            .show = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("outline_panel.indent_guides.show", outline_panel => indent_guides => show),
+                ),
                 metadata: None,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hide Symbols in Multi-Buffers"),
-                description: n!(
+            setting(
+                n!("Hide Symbols in Multi-Buffers"),
+                n!(
                     "Whether to hide symbols, excerpts and search matches in the outline panel when a multi-buffer view is active."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("outline_panel.multi_buffer_hide_symbols"),
-                    pick: |settings_content| {
-                        settings_content
-                            .outline_panel
-                            .as_ref()?
-                            .multi_buffer_hide_symbols
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .outline_panel
-                            .get_or_insert_default()
-                            .multi_buffer_hide_symbols = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("outline_panel.multi_buffer_hide_symbols", outline_panel => multi_buffer_hide_symbols),
+                USER,
+            ),
         ]
     }
 
     fn git_panel_section() -> [SettingsPageItem; 19] {
         [
             SettingsPageItem::SectionHeader(n!("Git Panel")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Panel Button"),
-                description: n!("Show the Git panel button in the status bar."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.button"),
-                    pick: |settings_content| settings_content.git_panel.as_ref()?.button.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git_panel.get_or_insert_default().button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Panel Dock"),
-                description: n!("Where to dock the Git panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.dock"),
-                    pick: |settings_content| settings_content.git_panel.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git_panel.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Starts Open"),
-                description: n!("Whether the git panel should open on startup."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.starts_open"),
-                    pick: |settings_content| {
-                        settings_content.git_panel.as_ref()?.starts_open.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .starts_open = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Panel Default Width"),
-                description: n!("Default width of the Git panel in pixels."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.default_width"),
-                    pick: |settings_content| {
-                        settings_content.git_panel.as_ref()?.default_width.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .default_width = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Git Panel Status Style"),
-                description: n!("How entry statuses are displayed."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.status_style"),
-                    pick: |settings_content| {
-                        settings_content.git_panel.as_ref()?.status_style.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .status_style = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Fallback Branch Name"),
-                description: n!(
-                    "Default branch name will be when init.defaultbranch is not set in Git."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.fallback_branch_name"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git_panel
-                            .as_ref()?
-                            .fallback_branch_name
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .fallback_branch_name = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sort By"),
-                description: n!("How to sort entries in the git panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.sort_by"),
-                    pick: |settings_content| settings_content.git_panel.as_ref()?.sort_by.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git_panel.get_or_insert_default().sort_by = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Group By"),
-                description: n!("How to group entries in the git panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.group_by"),
-                    pick: |settings_content| settings_content.git_panel.as_ref()?.group_by.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git_panel.get_or_insert_default().group_by = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Collapse Untracked Diff"),
-                description: n!("Whether to collapse untracked files in the diff panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.collapse_untracked_diff"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git_panel
-                            .as_ref()?
-                            .collapse_untracked_diff
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .collapse_untracked_diff = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Tree View"),
-                description: n!(
-                    "Enable to show entries in tree view list, disable to show in flat view list."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.tree_view"),
-                    pick: |settings_content| {
-                        settings_content.git_panel.as_ref()?.tree_view.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.git_panel.get_or_insert_default().tree_view = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("File Icons"),
-                description: n!("Show file icons next to the Git status icon."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.file_icons"),
-                    pick: |settings_content| {
-                        settings_content.git_panel.as_ref()?.file_icons.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .file_icons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Folder Indicator"),
-                description: n!("What to show for directories in the git panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.folder_indicator"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git_panel
-                            .as_ref()?
-                            .folder_indicator
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .folder_indicator = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Diff Stats"),
-                description: n!(
+            setting(
+                n!("Git Panel Button"),
+                n!("Show the Git panel button in the status bar."),
+                settings_field!("git_panel.button", git_panel => button),
+                USER,
+            ),
+            setting(
+                n!("Git Panel Dock"),
+                n!("Where to dock the Git panel."),
+                settings_field!("git_panel.dock", git_panel => dock),
+                USER,
+            ),
+            setting(
+                n!("Starts Open"),
+                n!("Whether the git panel should open on startup."),
+                settings_field!("git_panel.starts_open", git_panel => starts_open),
+                USER,
+            ),
+            setting(
+                n!("Git Panel Default Width"),
+                n!("Default width of the Git panel in pixels."),
+                settings_field!("git_panel.default_width", git_panel => default_width),
+                USER,
+            ),
+            setting(
+                n!("Git Panel Status Style"),
+                n!("How entry statuses are displayed."),
+                settings_field!("git_panel.status_style", git_panel => status_style),
+                USER,
+            ),
+            setting(
+                n!("Fallback Branch Name"),
+                n!("Default branch name will be when init.defaultbranch is not set in Git."),
+                settings_field!("git_panel.fallback_branch_name", git_panel => fallback_branch_name),
+                USER,
+            ),
+            setting(
+                n!("Sort By"),
+                n!("How to sort entries in the git panel."),
+                settings_field!("git_panel.sort_by", git_panel => sort_by),
+                USER,
+            ),
+            setting(
+                n!("Group By"),
+                n!("How to group entries in the git panel."),
+                settings_field!("git_panel.group_by", git_panel => group_by),
+                USER,
+            ),
+            setting(
+                n!("Collapse Untracked Diff"),
+                n!("Whether to collapse untracked files in the diff panel."),
+                settings_field!("git_panel.collapse_untracked_diff", git_panel => collapse_untracked_diff),
+                USER,
+            ),
+            setting(
+                n!("Tree View"),
+                n!("Enable to show entries in tree view list, disable to show in flat view list."),
+                settings_field!("git_panel.tree_view", git_panel => tree_view),
+                USER,
+            ),
+            setting(
+                n!("File Icons"),
+                n!("Show file icons next to the Git status icon."),
+                settings_field!("git_panel.file_icons", git_panel => file_icons),
+                USER,
+            ),
+            setting(
+                n!("Folder Indicator"),
+                n!("What to show for directories in the git panel."),
+                settings_field!("git_panel.folder_indicator", git_panel => folder_indicator),
+                USER,
+            ),
+            setting(
+                n!("Diff Stats"),
+                n!(
                     "Whether to show the addition/deletion change count next to each file in the Git panel."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.diff_stats"),
-                    pick: |settings_content| {
-                        settings_content.git_panel.as_ref()?.diff_stats.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .diff_stats = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Primary Click Behavior"),
-                description: n!("Default action when clicking a changed file in the Git panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.entry_primary_click_action"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git_panel
-                            .as_ref()?
-                            .entry_primary_click_action
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .entry_primary_click_action = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("History Style"),
-                description: n!("How commits are shown in the Git panel's History tab."),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.history_style"),
-                    pick: |settings_content| {
-                        settings_content.git_panel.as_ref()?.history_style.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .history_style = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Count Badge"),
-                description: n!(
+                settings_field!("git_panel.diff_stats", git_panel => diff_stats),
+                USER,
+            ),
+            setting(
+                n!("Primary Click Behavior"),
+                n!("Default action when clicking a changed file in the Git panel."),
+                settings_field!("git_panel.entry_primary_click_action", git_panel => entry_primary_click_action),
+                USER,
+            ),
+            setting(
+                n!("History Style"),
+                n!("How commits are shown in the Git panel's History tab."),
+                settings_field!("git_panel.history_style", git_panel => history_style),
+                USER,
+            ),
+            setting(
+                n!("Show Count Badge"),
+                n!(
                     "Whether to show a badge on the git panel icon with the count of uncommitted changes."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.show_count_badge"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git_panel
-                            .as_ref()?
-                            .show_count_badge
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .show_count_badge = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Commit Title Max Length"),
-                description: n!(
+                settings_field!("git_panel.show_count_badge", git_panel => show_count_badge),
+                USER,
+            ),
+            setting(
+                n!("Commit Title Max Length"),
+                n!(
                     "Maximum length of the commit message title before a warning is shown. Set to 0 to disable."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("git_panel.commit_title_max_length"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git_panel
-                            .as_ref()?
-                            .commit_title_max_length
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git_panel
-                            .get_or_insert_default()
-                            .commit_title_max_length = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("git_panel.commit_title_max_length", git_panel => commit_title_max_length),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Scroll Bar"),
                 description: n!("How and when the scrollbar should be displayed."),
@@ -6180,19 +3295,12 @@ fn panels_page() -> SettingsPage {
     fn debugger_panel_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("Debugger Panel")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Debugger Panel Dock"),
-                description: n!("The dock position of the debug panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("debugger.dock"),
-                    pick: |settings_content| settings_content.debugger.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.debugger.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Debugger Panel Dock"),
+                n!("The dock position of the debug panel."),
+                settings_field!("debugger.dock", debugger => dock),
+                USER,
+            ),
         ]
     }
 
@@ -6213,111 +3321,38 @@ fn debugger_page() -> SettingsPage {
     fn general_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader(n!("General")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Stepping Granularity"),
-                description: n!("Determines the stepping granularity for debug operations."),
-                field: Box::new(SettingField {
-                    json_path: Some("debugger.stepping_granularity"),
-                    pick: |settings_content| {
-                        settings_content
-                            .debugger
-                            .as_ref()?
-                            .stepping_granularity
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .debugger
-                            .get_or_insert_default()
-                            .stepping_granularity = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Save Breakpoints"),
-                description: n!("Whether breakpoints should be reused across Wu sessions."),
-                field: Box::new(SettingField {
-                    json_path: Some("debugger.save_breakpoints"),
-                    pick: |settings_content| {
-                        settings_content
-                            .debugger
-                            .as_ref()?
-                            .save_breakpoints
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .debugger
-                            .get_or_insert_default()
-                            .save_breakpoints = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Timeout"),
-                description: n!(
+            setting(
+                n!("Stepping Granularity"),
+                n!("Determines the stepping granularity for debug operations."),
+                settings_field!("debugger.stepping_granularity", debugger => stepping_granularity),
+                USER,
+            ),
+            setting(
+                n!("Save Breakpoints"),
+                n!("Whether breakpoints should be reused across Wu sessions."),
+                settings_field!("debugger.save_breakpoints", debugger => save_breakpoints),
+                USER,
+            ),
+            setting(
+                n!("Timeout"),
+                n!(
                     "Time in milliseconds until timeout error when connecting to a TCP debug adapter."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("debugger.timeout"),
-                    pick: |settings_content| settings_content.debugger.as_ref()?.timeout.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.debugger.get_or_insert_default().timeout = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Log DAP Communications"),
-                description: n!("Whether to log messages between active debug adapters and Wu."),
-                field: Box::new(SettingField {
-                    json_path: Some("debugger.log_dap_communications"),
-                    pick: |settings_content| {
-                        settings_content
-                            .debugger
-                            .as_ref()?
-                            .log_dap_communications
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .debugger
-                            .get_or_insert_default()
-                            .log_dap_communications = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Format DAP Log Messages"),
-                description: n!(
-                    "Whether to format DAP messages when adding them to debug adapter logger."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("debugger.format_dap_log_messages"),
-                    pick: |settings_content| {
-                        settings_content
-                            .debugger
-                            .as_ref()?
-                            .format_dap_log_messages
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .debugger
-                            .get_or_insert_default()
-                            .format_dap_log_messages = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("debugger.timeout", debugger => timeout),
+                USER,
+            ),
+            setting(
+                n!("Log DAP Communications"),
+                n!("Whether to log messages between active debug adapters and Wu."),
+                settings_field!("debugger.log_dap_communications", debugger => log_dap_communications),
+                USER,
+            ),
+            setting(
+                n!("Format DAP Log Messages"),
+                n!("Whether to format DAP messages when adding them to debug adapter logger."),
+                settings_field!("debugger.format_dap_log_messages", debugger => format_dap_log_messages),
+                USER,
+            ),
         ]
     }
 
@@ -6330,98 +3365,147 @@ fn debugger_page() -> SettingsPage {
 fn terminal_page() -> SettingsPage {
     fn environment_section() -> [SettingsPageItem; 5] {
         [
-                SettingsPageItem::SectionHeader(n!("Environment")),
-                SettingsPageItem::DynamicItem(DynamicItem {
-                    discriminant: SettingItem {
-                        files: USER | PROJECT,
-                        title: n!("Shell"),
-                        description: n!("What shell to use when opening a terminal."),
-                        field: Box::new(SettingField {
-                                    json_path: Some("terminal.shell$"),
-                            pick: |settings_content| {
-                                Some(&dynamic_variants::<settings::Shell>()[
-                                    settings_content
-                                        .terminal
-                                        .as_ref()?
-                                        .project
-                                        .shell
-                                        .as_ref()?
-                                        .discriminant() as usize
-                                ])
-                            },
-                            write: |settings_content, value, _| {
-                                let Some(value) = value else {
-                                    if let Some(terminal) = settings_content.terminal.as_mut() {
-                                        terminal.project.shell = None;
-                                    }
-                                    return;
-                                };
-                                let settings_value = settings_content
+            SettingsPageItem::SectionHeader(n!("Environment")),
+            SettingsPageItem::DynamicItem(DynamicItem {
+                discriminant: SettingItem {
+                    files: USER | PROJECT,
+                    title: n!("Shell"),
+                    description: n!("What shell to use when opening a terminal."),
+                    field: Box::new(SettingField {
+                        json_path: Some("terminal.shell$"),
+                        pick: |settings_content| {
+                            Some(
+                                &dynamic_variants::<settings::Shell>()[settings_content
                                     .terminal
-                                    .get_or_insert_default()
+                                    .as_ref()?
                                     .project
                                     .shell
-                                    .get_or_insert_with(|| settings::Shell::default());
-                                let default_shell = if cfg!(target_os = "windows") {
-                                    "powershell.exe"
-                                } else {
-                                    "sh"
-                                };
-                                *settings_value = match value {
-                                    settings::ShellDiscriminants::System => settings::Shell::System,
-                                    settings::ShellDiscriminants::Program => {
-                                        let program = match settings_value {
-                                            settings::Shell::Program(program) => program.clone(),
-                                            settings::Shell::WithArguments { program, .. } => program.clone(),
-                                            _ => String::from(default_shell),
-                                        };
-                                        settings::Shell::Program(program)
-                                    }
-                                    settings::ShellDiscriminants::WithArguments => {
-                                        let (program, args, title_override) = match settings_value {
-                                            settings::Shell::Program(program) => (program.clone(), vec![], None),
-                                            settings::Shell::WithArguments {
-                                                program,
-                                                args,
-                                                title_override,
-                                            } => (program.clone(), args.clone(), title_override.clone()),
-                                            _ => (String::from(default_shell), vec![], None),
-                                        };
+                                    .as_ref()?
+                                    .discriminant()
+                                    as usize],
+                            )
+                        },
+                        write: |settings_content, value, _| {
+                            let Some(value) = value else {
+                                if let Some(terminal) = settings_content.terminal.as_mut() {
+                                    terminal.project.shell = None;
+                                }
+                                return;
+                            };
+                            let settings_value = settings_content
+                                .terminal
+                                .get_or_insert_default()
+                                .project
+                                .shell
+                                .get_or_insert_with(|| settings::Shell::default());
+                            let default_shell = if cfg!(target_os = "windows") {
+                                "powershell.exe"
+                            } else {
+                                "sh"
+                            };
+                            *settings_value = match value {
+                                settings::ShellDiscriminants::System => settings::Shell::System,
+                                settings::ShellDiscriminants::Program => {
+                                    let program = match settings_value {
+                                        settings::Shell::Program(program) => program.clone(),
+                                        settings::Shell::WithArguments { program, .. } => {
+                                            program.clone()
+                                        }
+                                        _ => String::from(default_shell),
+                                    };
+                                    settings::Shell::Program(program)
+                                }
+                                settings::ShellDiscriminants::WithArguments => {
+                                    let (program, args, title_override) = match settings_value {
+                                        settings::Shell::Program(program) => {
+                                            (program.clone(), vec![], None)
+                                        }
                                         settings::Shell::WithArguments {
                                             program,
                                             args,
                                             title_override,
+                                        } => {
+                                            (program.clone(), args.clone(), title_override.clone())
                                         }
+                                        _ => (String::from(default_shell), vec![], None),
+                                    };
+                                    settings::Shell::WithArguments {
+                                        program,
+                                        args,
+                                        title_override,
                                     }
-                                };
-                            },
-                        }),
-                        metadata: None,
-                    },
-                    pick_discriminant: |settings_content| {
-                        Some(
-                            settings_content
-                                .terminal
-                                .as_ref()?
-                                .project
-                                .shell
-                                .as_ref()?
-                                .discriminant() as usize,
-                        )
-                    },
-                    fields: dynamic_variants::<settings::Shell>()
-                        .into_iter()
-                        .map(|variant| match variant {
-                            settings::ShellDiscriminants::System => vec![],
-                            settings::ShellDiscriminants::Program => vec![SettingItem {
+                                }
+                            };
+                        },
+                    }),
+                    metadata: None,
+                },
+                pick_discriminant: |settings_content| {
+                    Some(
+                        settings_content
+                            .terminal
+                            .as_ref()?
+                            .project
+                            .shell
+                            .as_ref()?
+                            .discriminant() as usize,
+                    )
+                },
+                fields: dynamic_variants::<settings::Shell>()
+                    .into_iter()
+                    .map(|variant| match variant {
+                        settings::ShellDiscriminants::System => vec![],
+                        settings::ShellDiscriminants::Program => vec![SettingItem {
+                            files: USER | PROJECT,
+                            title: n!("Program"),
+                            description: n!("The shell program to use."),
+                            field: Box::new(SettingField {
+                                json_path: Some("terminal.shell"),
+                                pick: |settings_content| match settings_content
+                                    .terminal
+                                    .as_ref()?
+                                    .project
+                                    .shell
+                                    .as_ref()
+                                {
+                                    Some(settings::Shell::Program(program)) => Some(program),
+                                    _ => None,
+                                },
+                                write: |settings_content, value, _| {
+                                    let Some(value) = value else {
+                                        return;
+                                    };
+                                    match settings_content
+                                        .terminal
+                                        .get_or_insert_default()
+                                        .project
+                                        .shell
+                                        .as_mut()
+                                    {
+                                        Some(settings::Shell::Program(program)) => *program = value,
+                                        _ => return,
+                                    }
+                                },
+                            }),
+                            metadata: None,
+                        }],
+                        settings::ShellDiscriminants::WithArguments => vec![
+                            SettingItem {
                                 files: USER | PROJECT,
                                 title: n!("Program"),
-                                description: n!("The shell program to use."),
+                                description: n!("The shell program to run."),
                                 field: Box::new(SettingField {
-                                                    json_path: Some("terminal.shell"),
-                                    pick: |settings_content| match settings_content.terminal.as_ref()?.project.shell.as_ref()
+                                    json_path: Some("terminal.shell.program"),
+                                    pick: |settings_content| match settings_content
+                                        .terminal
+                                        .as_ref()?
+                                        .project
+                                        .shell
+                                        .as_ref()
                                     {
-                                        Some(settings::Shell::Program(program)) => Some(program),
+                                        Some(settings::Shell::WithArguments {
+                                            program, ..
+                                        }) => Some(program),
                                         _ => None,
                                     },
                                     write: |settings_content, value, _| {
@@ -6435,25 +3519,34 @@ fn terminal_page() -> SettingsPage {
                                             .shell
                                             .as_mut()
                                         {
-                                            Some(settings::Shell::Program(program)) => *program = value,
+                                            Some(settings::Shell::WithArguments {
+                                                program,
+                                                ..
+                                            }) => *program = value,
                                             _ => return,
                                         }
                                     },
                                 }),
                                 metadata: None,
-                            }],
-                            settings::ShellDiscriminants::WithArguments => vec![
-                                SettingItem {
-                                    files: USER | PROJECT,
-                                    title: n!("Program"),
-                                    description: n!("The shell program to run."),
-                                    field: Box::new(SettingField {
-                                                            json_path: Some("terminal.shell.program"),
-                                        pick: |settings_content| {
-                                            match settings_content.terminal.as_ref()?.project.shell.as_ref() {
-                                                Some(settings::Shell::WithArguments { program, .. }) => Some(program),
-                                                _ => None,
-                                            }
+                            },
+                            SettingItem {
+                                files: USER | PROJECT,
+                                title: n!("Arguments"),
+                                description: n!("The arguments to pass to the shell program."),
+                                field: Box::new(
+                                    SettingField {
+                                        json_path: Some("terminal.shell.args"),
+                                        pick: |settings_content| match settings_content
+                                            .terminal
+                                            .as_ref()?
+                                            .project
+                                            .shell
+                                            .as_ref()
+                                        {
+                                            Some(settings::Shell::WithArguments {
+                                                args, ..
+                                            }) => Some(args),
+                                            _ => None,
                                         },
                                         write: |settings_content, value, _| {
                                             let Some(value) = value else {
@@ -6466,119 +3559,94 @@ fn terminal_page() -> SettingsPage {
                                                 .shell
                                                 .as_mut()
                                             {
-                                                Some(settings::Shell::WithArguments { program, .. }) => {
-                                                    *program = value
-                                                }
+                                                Some(settings::Shell::WithArguments {
+                                                    args,
+                                                    ..
+                                                }) => *args = value,
                                                 _ => return,
                                             }
                                         },
-                                    }),
-                                    metadata: None,
-                                },
-                                SettingItem {
-                                    files: USER | PROJECT,
-                                    title: n!("Arguments"),
-                                    description: n!("The arguments to pass to the shell program."),
-                                    field: Box::new(
-                                        SettingField {
-                                                                    json_path: Some("terminal.shell.args"),
-                                            pick: |settings_content| {
-                                                match settings_content.terminal.as_ref()?.project.shell.as_ref() {
-                                                    Some(settings::Shell::WithArguments { args, .. }) => Some(args),
-                                                    _ => None,
-                                                }
-                                            },
-                                            write: |settings_content, value, _| {
-                                                let Some(value) = value else {
-                                                    return;
-                                                };
-                                                match settings_content
-                                                    .terminal
-                                                    .get_or_insert_default()
-                                                    .project
-                                                    .shell
-                                                    .as_mut()
-                                                {
-                                                    Some(settings::Shell::WithArguments { args, .. }) => *args = value,
-                                                    _ => return,
-                                                }
-                                            },
-                                        }
-                                        .unimplemented(),
-                                    ),
-                                    metadata: None,
-                                },
-                                SettingItem {
-                                    files: USER | PROJECT,
-                                    title: n!("Title Override"),
-                                    description: n!(
-                                        "An optional string to override the title of the terminal tab."
-                                    ),
-                                    field: Box::new(SettingField {
-                                                            json_path: Some("terminal.shell.title_override"),
-                                        pick: |settings_content| {
-                                            match settings_content.terminal.as_ref()?.project.shell.as_ref() {
-                                                Some(settings::Shell::WithArguments { title_override, .. }) => {
-                                                    title_override.as_ref().or(DEFAULT_EMPTY_STRING)
-                                                }
-                                                _ => None,
-                                            }
-                                        },
-                                        write: |settings_content, value, _| {
-                                            match settings_content
-                                                .terminal
-                                                .get_or_insert_default()
-                                                .project
-                                                .shell
-                                                .as_mut()
-                                            {
-                                                Some(settings::Shell::WithArguments { title_override, .. }) => {
-                                                    *title_override = value.filter(|s| !s.is_empty())
-                                                }
-                                                _ => return,
-                                            }
-                                        },
-                                    }),
-                                    metadata: None,
-                                },
-                            ],
-                        })
-                        .collect(),
-                }),
-                SettingsPageItem::DynamicItem(DynamicItem {
-                    discriminant: SettingItem {
-                        files: USER | PROJECT,
-                        title: n!("Working Directory"),
-                        description: n!(
-                            "What working directory to use when launching the terminal."
-                        ),
-                        field: Box::new(SettingField {
-                                    json_path: Some("terminal.working_directory$"),
-                            pick: |settings_content| {
-                                Some(&dynamic_variants::<settings::WorkingDirectory>()[
-                                    settings_content
+                                    }
+                                    .unimplemented(),
+                                ),
+                                metadata: None,
+                            },
+                            SettingItem {
+                                files: USER | PROJECT,
+                                title: n!("Title Override"),
+                                description: n!(
+                                    "An optional string to override the title of the terminal tab."
+                                ),
+                                field: Box::new(SettingField {
+                                    json_path: Some("terminal.shell.title_override"),
+                                    pick: |settings_content| match settings_content
                                         .terminal
                                         .as_ref()?
                                         .project
-                                        .working_directory
-                                        .as_ref()?
-                                        .discriminant() as usize
-                                ])
+                                        .shell
+                                        .as_ref()
+                                    {
+                                        Some(settings::Shell::WithArguments {
+                                            title_override,
+                                            ..
+                                        }) => title_override.as_ref().or(DEFAULT_EMPTY_STRING),
+                                        _ => None,
+                                    },
+                                    write: |settings_content, value, _| match settings_content
+                                        .terminal
+                                        .get_or_insert_default()
+                                        .project
+                                        .shell
+                                        .as_mut()
+                                    {
+                                        Some(settings::Shell::WithArguments {
+                                            title_override,
+                                            ..
+                                        }) => *title_override = value.filter(|s| !s.is_empty()),
+                                        _ => return,
+                                    },
+                                }),
+                                metadata: None,
                             },
-                            write: |settings_content, value, _| {
-                                let Some(value) = value else {
-                                    if let Some(terminal) = settings_content.terminal.as_mut() {
-                                        terminal.project.working_directory = None;
-                                    }
-                                    return;
-                                };
-                                let settings_value = settings_content
+                        ],
+                    })
+                    .collect(),
+            }),
+            SettingsPageItem::DynamicItem(DynamicItem {
+                discriminant: SettingItem {
+                    files: USER | PROJECT,
+                    title: n!("Working Directory"),
+                    description: n!("What working directory to use when launching the terminal."),
+                    field: Box::new(SettingField {
+                        json_path: Some("terminal.working_directory$"),
+                        pick: |settings_content| {
+                            Some(
+                                &dynamic_variants::<settings::WorkingDirectory>()[settings_content
                                     .terminal
-                                    .get_or_insert_default()
+                                    .as_ref()?
                                     .project
                                     .working_directory
-                                    .get_or_insert_with(|| settings::WorkingDirectory::CurrentProjectDirectory);
-                                *settings_value = match value {
+                                    .as_ref()?
+                                    .discriminant()
+                                    as usize],
+                            )
+                        },
+                        write: |settings_content, value, _| {
+                            let Some(value) = value else {
+                                if let Some(terminal) = settings_content.terminal.as_mut() {
+                                    terminal.project.working_directory = None;
+                                }
+                                return;
+                            };
+                            let settings_value = settings_content
+                                .terminal
+                                .get_or_insert_default()
+                                .project
+                                .working_directory
+                                .get_or_insert_with(|| {
+                                    settings::WorkingDirectory::CurrentProjectDirectory
+                                });
+                            *settings_value = match value {
                                     settings::WorkingDirectoryDiscriminants::CurrentFileDirectory => {
                                         settings::WorkingDirectory::CurrentFileDirectory
                                     },
@@ -6599,100 +3667,89 @@ fn terminal_page() -> SettingsPage {
                                         settings::WorkingDirectory::Always { directory }
                                     }
                                 };
-                            },
-                        }),
-                        metadata: None,
-                    },
-                    pick_discriminant: |settings_content| {
-                        Some(
-                            settings_content
-                                .terminal
-                                .as_ref()?
-                                .project
-                                .working_directory
-                                .as_ref()?
-                                .discriminant() as usize,
-                        )
-                    },
-                    fields: dynamic_variants::<settings::WorkingDirectory>()
-                        .into_iter()
-                        .map(|variant| match variant {
-                            settings::WorkingDirectoryDiscriminants::CurrentFileDirectory => vec![],
-                            settings::WorkingDirectoryDiscriminants::CurrentProjectDirectory => vec![],
-                            settings::WorkingDirectoryDiscriminants::FirstProjectDirectory => vec![],
-                            settings::WorkingDirectoryDiscriminants::AlwaysHome => vec![],
-                            settings::WorkingDirectoryDiscriminants::Always => vec![SettingItem {
-                                files: USER | PROJECT,
-                                title: n!("Directory"),
-                                description: n!(
-                                    "The directory path to use (will be shell expanded)."
-                                ),
-                                field: Box::new(SettingField {
-                                                    json_path: Some("terminal.working_directory.always"),
-                                    pick: |settings_content| {
-                                        match settings_content.terminal.as_ref()?.project.working_directory.as_ref() {
-                                            Some(settings::WorkingDirectory::Always { directory }) => Some(directory),
-                                            _ => None,
-                                        }
-                                    },
-                                    write: |settings_content, value, _| {
-                                        let value = value.unwrap_or_default();
-                                        match settings_content
-                                            .terminal
-                                            .get_or_insert_default()
-                                            .project
-                                            .working_directory
-                                            .as_mut()
-                                        {
-                                            Some(settings::WorkingDirectory::Always { directory }) => *directory = value,
-                                            _ => return,
-                                        }
-                                    },
-                                }),
-                                metadata: None,
-                            }],
-                        })
-                        .collect(),
-                }),
-                SettingsPageItem::SettingItem(SettingItem {
-                    title: n!("Environment Variables"),
-                    description: n!("Key-value pairs to add to the terminal's environment."),
-                    field: Box::new(
-                        SettingField {
-                                    json_path: Some("terminal.env"),
-                            pick: |settings_content| settings_content.terminal.as_ref()?.project.env.as_ref(),
-                            write: |settings_content, value, _| {
-                                settings_content.terminal.get_or_insert_default().project.env = value;
-                            },
-                        }
-                        .unimplemented(),
-                    ),
+                        },
+                    }),
                     metadata: None,
-                    files: USER | PROJECT,
-                }),
-                SettingsPageItem::SettingItem(SettingItem {
-                    title: n!("Detect Virtual Environment"),
-                    description: n!(
-                        "Activates the Python virtual environment, if one is found, in the terminal's working directory."
-                    ),
-                    field: Box::new(
-                        SettingField {
-                                    json_path: Some("terminal.detect_venv"),
-                            pick: |settings_content| settings_content.terminal.as_ref()?.project.detect_venv.as_ref(),
-                            write: |settings_content, value, _| {
-                                settings_content
+                },
+                pick_discriminant: |settings_content| {
+                    Some(
+                        settings_content
+                            .terminal
+                            .as_ref()?
+                            .project
+                            .working_directory
+                            .as_ref()?
+                            .discriminant() as usize,
+                    )
+                },
+                fields: dynamic_variants::<settings::WorkingDirectory>()
+                    .into_iter()
+                    .map(|variant| match variant {
+                        settings::WorkingDirectoryDiscriminants::CurrentFileDirectory => vec![],
+                        settings::WorkingDirectoryDiscriminants::CurrentProjectDirectory => vec![],
+                        settings::WorkingDirectoryDiscriminants::FirstProjectDirectory => vec![],
+                        settings::WorkingDirectoryDiscriminants::AlwaysHome => vec![],
+                        settings::WorkingDirectoryDiscriminants::Always => vec![SettingItem {
+                            files: USER | PROJECT,
+                            title: n!("Directory"),
+                            description: n!("The directory path to use (will be shell expanded)."),
+                            field: Box::new(SettingField {
+                                json_path: Some("terminal.working_directory.always"),
+                                pick: |settings_content| match settings_content
                                     .terminal
-                                    .get_or_insert_default()
+                                    .as_ref()?
                                     .project
-                                    .detect_venv = value;
-                            },
-                        }
+                                    .working_directory
+                                    .as_ref()
+                                {
+                                    Some(settings::WorkingDirectory::Always { directory }) => {
+                                        Some(directory)
+                                    }
+                                    _ => None,
+                                },
+                                write: |settings_content, value, _| {
+                                    let value = value.unwrap_or_default();
+                                    match settings_content
+                                        .terminal
+                                        .get_or_insert_default()
+                                        .project
+                                        .working_directory
+                                        .as_mut()
+                                    {
+                                        Some(settings::WorkingDirectory::Always { directory }) => {
+                                            *directory = value
+                                        }
+                                        _ => return,
+                                    }
+                                },
+                            }),
+                            metadata: None,
+                        }],
+                    })
+                    .collect(),
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Environment Variables"),
+                description: n!("Key-value pairs to add to the terminal's environment."),
+                field: Box::new(
+                    settings_field!("terminal.env", terminal => project.env).unimplemented(),
+                ),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Detect Virtual Environment"),
+                description: n!(
+                    "Activates the Python virtual environment, if one is found, in the terminal's working directory."
+                ),
+                field: Box::new(
+                    settings_field!("terminal.detect_venv", terminal => project.detect_venv)
                         .unimplemented(),
-                    ),
-                    metadata: None,
-                    files: USER | PROJECT,
-                }),
-            ]
+                ),
+                metadata: None,
+                files: USER | PROJECT,
+            }),
+        ]
     }
 
     fn font_section() -> [SettingsPageItem; 6] {
@@ -6770,24 +3827,12 @@ fn terminal_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Font Weight"),
-                description: n!("Font weight for terminal text in CSS weight units (100-900)."),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.font_weight"),
-                    pick: |settings_content| {
-                        settings_content.terminal.as_ref()?.font_weight.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .font_weight = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Font Weight"),
+                n!("Font weight for terminal text in CSS weight units (100-900)."),
+                settings_field!("terminal.font_weight", terminal => font_weight),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Font Features"),
                 description: n!("Font features for terminal text."),
@@ -6823,345 +3868,130 @@ fn terminal_page() -> SettingsPage {
                 title: n!("Line Height"),
                 description: n!("Line height for terminal text."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("terminal.line_height"),
-                        pick: |settings_content| {
-                            settings_content.terminal.as_ref()?.line_height.as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content
-                                .terminal
-                                .get_or_insert_default()
-                                .line_height = value;
-                        },
-                    }
-                    .unimplemented(),
+                    settings_field!("terminal.line_height", terminal => line_height)
+                        .unimplemented(),
                 ),
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Cursor Shape"),
-                description: n!(
-                    "Default cursor shape for the terminal (bar, block, underline, or hollow)."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.cursor_shape"),
-                    pick: |settings_content| {
-                        settings_content.terminal.as_ref()?.cursor_shape.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .cursor_shape = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Cursor Blinking"),
-                description: n!("Sets the cursor blinking behavior in the terminal."),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.blinking"),
-                    pick: |settings_content| settings_content.terminal.as_ref()?.blinking.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.terminal.get_or_insert_default().blinking = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Alternate Scroll"),
-                description: n!(
+            setting(
+                n!("Cursor Shape"),
+                n!("Default cursor shape for the terminal (bar, block, underline, or hollow)."),
+                settings_field!("terminal.cursor_shape", terminal => cursor_shape),
+                USER,
+            ),
+            setting(
+                n!("Cursor Blinking"),
+                n!("Sets the cursor blinking behavior in the terminal."),
+                settings_field!("terminal.blinking", terminal => blinking),
+                USER,
+            ),
+            setting(
+                n!("Alternate Scroll"),
+                n!(
                     "Whether alternate scroll mode is active by default (converts mouse scroll to arrow keys in apps like Vim)."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.alternate_scroll"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .alternate_scroll
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .alternate_scroll = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Minimum Contrast"),
-                description: n!(
+                settings_field!("terminal.alternate_scroll", terminal => alternate_scroll),
+                USER,
+            ),
+            setting(
+                n!("Minimum Contrast"),
+                n!(
                     "The minimum APCA perceptual contrast between foreground and background colors (0-106)."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.minimum_contrast"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .minimum_contrast
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .minimum_contrast = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("terminal.minimum_contrast", terminal => minimum_contrast),
+                USER,
+            ),
         ]
     }
 
     fn behavior_settings_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader(n!("Behavior Settings")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Option As Meta"),
-                description: n!("Whether the option key behaves as the meta key."),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.option_as_meta"),
-                    pick: |settings_content| {
-                        settings_content.terminal.as_ref()?.option_as_meta.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .option_as_meta = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Copy On Select"),
-                description: n!(
+            setting(
+                n!("Option As Meta"),
+                n!("Whether the option key behaves as the meta key."),
+                settings_field!("terminal.option_as_meta", terminal => option_as_meta),
+                USER,
+            ),
+            setting(
+                n!("Copy On Select"),
+                n!(
                     "Whether selecting text in the terminal automatically copies to the system clipboard."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.copy_on_select"),
-                    pick: |settings_content| {
-                        settings_content.terminal.as_ref()?.copy_on_select.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .copy_on_select = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Keep Selection On Copy"),
-                description: n!(
-                    "Whether to keep the text selection after copying it to the clipboard."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.keep_selection_on_copy"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .keep_selection_on_copy
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .keep_selection_on_copy = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Open Links In Mouse Mode"),
-                description: n!(
+                settings_field!("terminal.copy_on_select", terminal => copy_on_select),
+                USER,
+            ),
+            setting(
+                n!("Keep Selection On Copy"),
+                n!("Whether to keep the text selection after copying it to the clipboard."),
+                settings_field!("terminal.keep_selection_on_copy", terminal => keep_selection_on_copy),
+                USER,
+            ),
+            setting(
+                n!("Open Links In Mouse Mode"),
+                n!(
                     "Whether cmd-click (ctrl-click on Linux and Windows) opens hyperlinks even when the terminal application has enabled mouse reporting. When disabled, these clicks are forwarded to the application; links can still be opened with shift-cmd-click."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.open_links_in_mouse_mode"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .open_links_in_mouse_mode
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .open_links_in_mouse_mode = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Audible Bell"),
-                description: n!(
-                    "Whether to play a sound when the BEL character (`\\a`, `0x07`) is printed"
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.bell"),
-                    pick: |settings_content| settings_content.terminal.as_ref()?.bell.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.terminal.get_or_insert_default().bell = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("terminal.open_links_in_mouse_mode", terminal => open_links_in_mouse_mode),
+                USER,
+            ),
+            setting(
+                n!("Audible Bell"),
+                n!("Whether to play a sound when the BEL character (`\\a`, `0x07`) is printed"),
+                settings_field!("terminal.bell", terminal => bell),
+                USER,
+            ),
         ]
     }
 
     fn layout_settings_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Layout Settings")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Default Width"),
-                description: n!(
-                    "Default width when the terminal is docked to the left or right (in pixels)."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.default_width"),
-                    pick: |settings_content| {
-                        settings_content.terminal.as_ref()?.default_width.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .default_width = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Default Height"),
-                description: n!(
-                    "Default height when the terminal is docked to the bottom (in pixels)."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.default_height"),
-                    pick: |settings_content| {
-                        settings_content.terminal.as_ref()?.default_height.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .default_height = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Default Width"),
+                n!("Default width when the terminal is docked to the left or right (in pixels)."),
+                settings_field!("terminal.default_width", terminal => default_width),
+                USER,
+            ),
+            setting(
+                n!("Default Height"),
+                n!("Default height when the terminal is docked to the bottom (in pixels)."),
+                settings_field!("terminal.default_height", terminal => default_height),
+                USER,
+            ),
         ]
     }
 
     fn advanced_settings_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Advanced Settings")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Max Scroll History Lines"),
-                description: n!(
+            setting(
+                n!("Max Scroll History Lines"),
+                n!(
                     "Maximum number of lines to keep in scrollback history (max: 100,000; 0 disables scrolling)."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.max_scroll_history_lines"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .max_scroll_history_lines
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .max_scroll_history_lines = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Scroll Multiplier"),
-                description: n!(
-                    "The multiplier for scrolling in the terminal with the mouse wheel"
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.scroll_multiplier"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .scroll_multiplier
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .scroll_multiplier = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("terminal.max_scroll_history_lines", terminal => max_scroll_history_lines),
+                USER,
+            ),
+            setting(
+                n!("Scroll Multiplier"),
+                n!("The multiplier for scrolling in the terminal with the mouse wheel"),
+                settings_field!("terminal.scroll_multiplier", terminal => scroll_multiplier),
+                USER,
+            ),
         ]
     }
 
     fn toolbar_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("Toolbar")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Breadcrumbs"),
-                description: n!(
-                    "Display the terminal title in breadcrumbs inside the terminal pane."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("terminal.toolbar.breadcrumbs"),
-                    pick: |settings_content| {
-                        settings_content
-                            .terminal
-                            .as_ref()?
-                            .toolbar
-                            .as_ref()?
-                            .breadcrumbs
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .terminal
-                            .get_or_insert_default()
-                            .toolbar
-                            .get_or_insert_default()
-                            .breadcrumbs = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Breadcrumbs"),
+                n!("Display the terminal title in breadcrumbs inside the terminal pane."),
+                settings_field!("terminal.toolbar.breadcrumbs", terminal => toolbar => breadcrumbs),
+                USER,
+            ),
         ]
     }
 
@@ -7319,37 +4149,21 @@ fn version_control_page() -> SettingsPage {
     fn git_gutter_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Git Gutter")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Visibility"),
-                description: n!("Control whether Git status is shown in the editor's gutter."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.git_gutter"),
-                    pick: |settings_content| settings_content.git.as_ref()?.git_gutter.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git.get_or_insert_default().git_gutter = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Visibility"),
+                n!("Control whether Git status is shown in the editor's gutter."),
+                settings_field!("git.git_gutter", git => git_gutter),
+                USER,
+            ),
             // todo(settings_ui): Figure out the right default for this value in default.json
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Debounce"),
-                description: n!(
+            setting(
+                n!("Debounce"),
+                n!(
                     "Debounce threshold in milliseconds after which changes are reflected in the Git gutter."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("git.gutter_debounce"),
-                    pick: |settings_content| {
-                        settings_content.git.as_ref()?.gutter_debounce.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.git.get_or_insert_default().gutter_debounce = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("git.gutter_debounce", git => gutter_debounce),
+                USER,
+            ),
         ]
     }
 
@@ -7362,26 +4176,9 @@ fn version_control_page() -> SettingsPage {
                     description: n!(
                         "Whether or not to show Git blame data for the currently focused line."
                     ),
-                    field: Box::new(SettingField {
-                        json_path: Some("git.inline_blame.enabled"),
-                        pick: |settings_content| {
-                            settings_content
-                                .git
-                                .as_ref()?
-                                .inline_blame
-                                .as_ref()?
-                                .enabled
-                                .as_ref()
-                        },
-                        write: |settings_content, value, _| {
-                            settings_content
-                                .git
-                                .get_or_insert_default()
-                                .inline_blame
-                                .get_or_insert_default()
-                                .enabled = value;
-                        },
-                    }),
+                    field: Box::new(
+                        settings_field!("git.inline_blame.enabled", git => inline_blame => enabled),
+                    ),
                     metadata: None,
                     files: USER,
                 },
@@ -7401,205 +4198,64 @@ fn version_control_page() -> SettingsPage {
                     vec![SettingItem {
                         title: n!("Location"),
                         description: n!("Where to render Git blame when it is enabled."),
-                        field: Box::new(SettingField {
-                            json_path: Some("git.inline_blame.location"),
-                            pick: |settings_content| {
-                                settings_content
-                                    .git
-                                    .as_ref()?
-                                    .inline_blame
-                                    .as_ref()?
-                                    .location
-                                    .as_ref()
-                            },
-                            write: |settings_content, value, _| {
-                                settings_content
-                                    .git
-                                    .get_or_insert_default()
-                                    .inline_blame
-                                    .get_or_insert_default()
-                                    .location = value;
-                            },
-                        }),
+                        field: Box::new(
+                            settings_field!("git.inline_blame.location", git => inline_blame => location),
+                        ),
                         metadata: None,
                         files: USER,
                     }],
                 ],
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Delay"),
-                description: n!("The delay after which the inline blame information is shown."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.inline_blame.delay_ms"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .inline_blame
-                            .as_ref()?
-                            .delay_ms
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .inline_blame
-                            .get_or_insert_default()
-                            .delay_ms = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Padding"),
-                description: n!(
+            setting(
+                n!("Delay"),
+                n!("The delay after which the inline blame information is shown."),
+                settings_field!("git.inline_blame.delay_ms", git => inline_blame => delay_ms),
+                USER,
+            ),
+            setting(
+                n!("Padding"),
+                n!(
                     "Padding between the end of the source line and the start of the inline blame in columns."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("git.inline_blame.padding"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .inline_blame
-                            .as_ref()?
-                            .padding
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .inline_blame
-                            .get_or_insert_default()
-                            .padding = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Minimum Column"),
-                description: n!(
-                    "The minimum column number at which to show the inline blame information."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("git.inline_blame.min_column"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .inline_blame
-                            .as_ref()?
-                            .min_column
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .inline_blame
-                            .get_or_insert_default()
-                            .min_column = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Commit Summary"),
-                description: n!("Show commit summary as part of the inline blame."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.inline_blame.show_commit_summary"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .inline_blame
-                            .as_ref()?
-                            .show_commit_summary
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .inline_blame
-                            .get_or_insert_default()
-                            .show_commit_summary = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("git.inline_blame.padding", git => inline_blame => padding),
+                USER,
+            ),
+            setting(
+                n!("Minimum Column"),
+                n!("The minimum column number at which to show the inline blame information."),
+                settings_field!("git.inline_blame.min_column", git => inline_blame => min_column),
+                USER,
+            ),
+            setting(
+                n!("Show Commit Summary"),
+                n!("Show commit summary as part of the inline blame."),
+                settings_field!("git.inline_blame.show_commit_summary", git => inline_blame => show_commit_summary),
+                USER,
+            ),
         ]
     }
 
     fn git_blame_view_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("Git Blame View")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Avatar"),
-                description: n!("Show the avatar of the author of the commit."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.blame.show_avatar"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .blame
-                            .as_ref()?
-                            .show_avatar
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .blame
-                            .get_or_insert_default()
-                            .show_avatar = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show Avatar"),
+                n!("Show the avatar of the author of the commit."),
+                settings_field!("git.blame.show_avatar", git => blame => show_avatar),
+                USER,
+            ),
         ]
     }
 
     fn branch_picker_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("Branch Picker")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Author Name"),
-                description: n!(
-                    "Show author name as part of the commit information in branch picker."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("git.branch_picker.show_author_name"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .branch_picker
-                            .as_ref()?
-                            .show_author_name
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .branch_picker
-                            .get_or_insert_default()
-                            .show_author_name = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show Author Name"),
+                n!("Show author name as part of the commit information in branch picker."),
+                settings_field!("git.branch_picker.show_author_name", git => branch_picker => show_author_name),
+                USER,
+            ),
         ]
     }
 
@@ -7609,18 +4265,7 @@ fn version_control_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Date Format"),
                 description: n!("How commit dates are shown in the Git Graph."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.graph_date_format"),
-                    pick: |settings_content| {
-                        settings_content.git.as_ref()?.graph_date_format.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .graph_date_format = value;
-                    },
-                }),
+                field: Box::new(settings_field!("git.graph_date_format", git => graph_date_format)),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -7633,103 +4278,44 @@ fn version_control_page() -> SettingsPage {
     fn git_hunks_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Git Hunks")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hunk Style"),
-                description: n!("How Git hunks are displayed visually in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.hunk_style"),
-                    pick: |settings_content| settings_content.git.as_ref()?.hunk_style.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git.get_or_insert_default().hunk_style = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Diff Base"),
-                description: n!(
+            setting(
+                n!("Hunk Style"),
+                n!("How Git hunks are displayed visually in the editor."),
+                settings_field!("git.hunk_style", git => hunk_style),
+                USER,
+            ),
+            setting(
+                n!("Diff Base"),
+                n!(
                     "Whether git features show changes relative to HEAD (uncommitted changes) or to the default branch (all changes on the current branch)."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("git.diff_base"),
-                    pick: |settings_content| settings_content.git.as_ref()?.diff_base.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git.get_or_insert_default().diff_base = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Path Style"),
-                description: n!("Should the name or path be displayed first in the git view."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.path_style"),
-                    pick: |settings_content| settings_content.git.as_ref()?.path_style.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.git.get_or_insert_default().path_style = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Stage/Restore Buttons"),
-                description: n!("Whether to show the stage and restore buttons on diff hunks."),
-                field: Box::new(SettingField {
-                    json_path: Some("git.show_stage_restore_buttons"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .show_stage_restore_buttons
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .show_stage_restore_buttons = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("git.diff_base", git => diff_base),
+                USER,
+            ),
+            setting(
+                n!("Path Style"),
+                n!("Should the name or path be displayed first in the git view."),
+                settings_field!("git.path_style", git => path_style),
+                USER,
+            ),
+            setting(
+                n!("Show Stage/Restore Buttons"),
+                n!("Whether to show the stage and restore buttons on diff hunks."),
+                settings_field!("git.show_stage_restore_buttons", git => show_stage_restore_buttons),
+                USER,
+            ),
         ]
     }
 
     fn file_diff_section() -> [SettingsPageItem; 2] {
         [
             SettingsPageItem::SectionHeader(n!("File Diff")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Full File by Default"),
-                description: n!(
-                    "Whether newly opened file diffs show the full file instead of changes only."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("git.file_diff.show_full_file"),
-                    pick: |settings_content| {
-                        settings_content
-                            .git
-                            .as_ref()?
-                            .file_diff
-                            .as_ref()?
-                            .show_full_file
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .git
-                            .get_or_insert_default()
-                            .file_diff
-                            .get_or_insert_default()
-                            .show_full_file = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Show Full File by Default"),
+                n!("Whether newly opened file diffs show the full file instead of changes only."),
+                settings_field!("git.file_diff.show_full_file", git => file_diff => show_full_file),
+                USER,
+            ),
         ]
     }
 
@@ -7752,234 +4338,104 @@ fn agent_chat_page() -> SettingsPage {
     fn general_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader(n!("General")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Agent Chat"),
-                description: n!(
+            setting(
+                n!("Enable Agent Chat"),
+                n!(
                     "Show the agent panel and its commands. When off, Wu hides everything agent-related."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.enabled"),
-                    pick: |settings_content| settings_content.agent_chat.as_ref()?.enabled.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Agent Panel Dock"),
-                description: n!("Where to dock the agent panel."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.dock"),
-                    pick: |settings_content| settings_content.agent_chat.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Chat Panel Dock"),
-                description: n!("Where to dock a chat you move out of its tab."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.chat_panel_dock"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.chat_panel_dock.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().chat_panel_dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("agent_chat.enabled", agent_chat => enabled),
+                USER,
+            ),
+            setting(
+                n!("Agent Panel Dock"),
+                n!("Where to dock the agent panel."),
+                settings_field!("agent_chat.dock", agent_chat => dock),
+                USER,
+            ),
+            setting(
+                n!("Chat Panel Dock"),
+                n!("Where to dock a chat you move out of its tab."),
+                settings_field!("agent_chat.chat_panel_dock", agent_chat => chat_panel_dock),
+                USER,
+            ),
         ]
     }
 
     fn chat_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader(n!("Chat")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Send With"),
-                description: n!("Which key sends a message from the chat box."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.send_with"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.send_with.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().send_with = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("While Working"),
-                description: n!(
+            setting(
+                n!("Send With"),
+                n!("Which key sends a message from the chat box."),
+                settings_field!("agent_chat.send_with", agent_chat => send_with),
+                USER,
+            ),
+            setting(
+                n!("While Working"),
+                n!(
                     "What a message sent while the agent is working does. Queue sends it when the agent finishes; Steer sends it right away."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.while_working"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.while_working.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .while_working = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Compact Transcript"),
-                description: n!(
+                settings_field!("agent_chat.while_working", agent_chat => while_working),
+                USER,
+            ),
+            setting(
+                n!("Compact Transcript"),
+                n!(
                     "Fold each turn's thinking, tool calls and narration into one line, leaving only the reply."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.compact_transcript"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.compact_transcript.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().compact_transcript = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Model Picker"),
-                description: n!("The layout of the model and effort picker."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.model_picker"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.model_picker.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().model_picker = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Dictation"),
-                description: n!("Show a microphone button for on-device dictation."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.dictation"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.dictation.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().dictation = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Ask Before Quitting"),
-                description: n!(
+                settings_field!("agent_chat.compact_transcript", agent_chat => compact_transcript),
+                USER,
+            ),
+            setting(
+                n!("Model Picker"),
+                n!("The layout of the model and effort picker."),
+                settings_field!("agent_chat.model_picker", agent_chat => model_picker),
+                USER,
+            ),
+            setting(
+                n!("Dictation"),
+                n!("Show a microphone button for on-device dictation."),
+                settings_field!("agent_chat.dictation", agent_chat => dictation),
+                USER,
+            ),
+            setting(
+                n!("Ask Before Quitting"),
+                n!(
                     "Ask before quitting or restarting Wu while an agent is working, since that stops it."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.confirm_quit_while_working"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .confirm_quit_while_working
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .confirm_quit_while_working = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Keep Computer Awake"),
-                description: n!("Keep the computer from going to sleep while an agent is working."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.prevent_idle_sleep"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .prevent_idle_sleep
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .prevent_idle_sleep = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("agent_chat.confirm_quit_while_working", agent_chat => confirm_quit_while_working),
+                USER,
+            ),
+            setting(
+                n!("Keep Computer Awake"),
+                n!("Keep the computer from going to sleep while an agent is working."),
+                settings_field!("agent_chat.prevent_idle_sleep", agent_chat => prevent_idle_sleep),
+                USER,
+            ),
         ]
     }
 
     fn notifications_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader(n!("Notifications")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sound When Done"),
-                description: n!("Play a sound when an agent finishes."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.sound_when_done"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.sound_when_done.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().sound_when_done = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sound When Input Is Needed"),
-                description: n!("Play a sound when an agent needs your input."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.sound_when_needs_input"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.sound_when_needs_input.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().sound_when_needs_input = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Sound On Error"),
-                description: n!("Play a sound when an agent fails."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.sound_on_error"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.sound_on_error.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().sound_on_error = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Sound When Done"),
+                n!("Play a sound when an agent finishes."),
+                settings_field!("agent_chat.sound_when_done", agent_chat => sound_when_done),
+                USER,
+            ),
+            setting(
+                n!("Sound When Input Is Needed"),
+                n!("Play a sound when an agent needs your input."),
+                settings_field!("agent_chat.sound_when_needs_input", agent_chat => sound_when_needs_input),
+                USER,
+            ),
+            setting(
+                n!("Sound On Error"),
+                n!("Play a sound when an agent fails."),
+                settings_field!("agent_chat.sound_on_error", agent_chat => sound_on_error),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Desktop Notifications"),
                 description: if cfg!(target_os = "macos") {
@@ -7995,7 +4451,10 @@ fn agent_chat_page() -> SettingsPage {
                         settings_content.agent_chat.as_ref()?.notifications.as_ref()
                     },
                     write: |settings_content, value, cx| {
-                        settings_content.agent_chat.get_or_insert_default().notifications = value;
+                        settings_content
+                            .agent_chat
+                            .get_or_insert_default()
+                            .notifications = value;
                         if cfg!(target_os = "macos") && value == Some(true) {
                             ask_to_allow_notifications(cx);
                         }
@@ -8004,21 +4463,12 @@ fn agent_chat_page() -> SettingsPage {
                 metadata: None,
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Only In Background"),
-                description: n!("Only notify when Wu is not the active app."),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.notify_only_in_background"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.notify_only_in_background.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent_chat.get_or_insert_default().notify_only_in_background = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Only In Background"),
+                n!("Only notify when Wu is not the active app."),
+                settings_field!("agent_chat.notify_only_in_background", agent_chat => notify_only_in_background),
+                USER,
+            ),
         ]
     }
 
@@ -8030,22 +4480,9 @@ fn agent_chat_page() -> SettingsPage {
                 description: n!(
                     "The effort new chats start with. Last Used keeps the effort of your last chat with that agent. A model that doesn't offer it uses its own default."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.default_effort"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .default_effort
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .default_effort = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("agent_chat.default_effort", agent_chat => default_effort),
+                ),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -8057,26 +4494,9 @@ fn agent_chat_page() -> SettingsPage {
                 description: n!(
                     "The permission mode new Claude Code chats start with. You can still change it in each chat."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.default_permission.claude_code"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .default_permission
-                            .as_ref()?
-                            .claude_code
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .default_permission
-                            .get_or_insert_default()
-                            .claude_code = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("agent_chat.default_permission.claude_code", agent_chat => default_permission => claude_code),
+                ),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -8088,26 +4508,9 @@ fn agent_chat_page() -> SettingsPage {
                 description: n!(
                     "The permission mode new Codex chats start with. You can still change it in each chat."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.default_permission.codex"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .default_permission
-                            .as_ref()?
-                            .codex
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .default_permission
-                            .get_or_insert_default()
-                            .codex = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("agent_chat.default_permission.codex", agent_chat => default_permission => codex),
+                ),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -8119,26 +4522,9 @@ fn agent_chat_page() -> SettingsPage {
                 description: n!(
                     "The permission mode new OpenCode chats start with. You can still change it in each chat."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.default_permission.opencode"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .default_permission
-                            .as_ref()?
-                            .opencode
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .default_permission
-                            .get_or_insert_default()
-                            .opencode = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("agent_chat.default_permission.opencode", agent_chat => default_permission => opencode),
+                ),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -8150,26 +4536,9 @@ fn agent_chat_page() -> SettingsPage {
                 description: n!(
                     "The permission mode new Antigravity chats start with. You can still change it in each chat."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.default_permission.antigravity"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .default_permission
-                            .as_ref()?
-                            .antigravity
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .default_permission
-                            .get_or_insert_default()
-                            .antigravity = value;
-                    },
-                }),
+                field: Box::new(
+                    settings_field!("agent_chat.default_permission.antigravity", agent_chat => default_permission => antigravity),
+                ),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -8182,30 +4551,14 @@ fn agent_chat_page() -> SettingsPage {
     fn agents_section() -> [SettingsPageItem; 6] {
         [
             SettingsPageItem::SectionHeader(n!("Agents")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Claude in Chrome"),
-                description: n!(
+            setting(
+                n!("Claude in Chrome"),
+                n!(
                     "Let Claude Code chats use your Chrome browser through the Claude in Chrome extension. Applies from the next message."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.claude_in_chrome"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .claude_in_chrome
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .claude_in_chrome = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("agent_chat.claude_in_chrome", agent_chat => claude_in_chrome),
+                USER,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Claude Code"),
                 description: n!(
@@ -8328,50 +4681,20 @@ fn agent_chat_page() -> SettingsPage {
     fn context_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Context")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto-Compact"),
-                description: n!(
+            setting(
+                n!("Auto-Compact"),
+                n!(
                     "Compact the conversation once its context reaches the limit below. Works with Claude Code and Codex."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.auto_compact"),
-                    pick: |settings_content| {
-                        settings_content.agent_chat.as_ref()?.auto_compact.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .auto_compact = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Context Limit"),
-                description: n!(
-                    "The context size, in tokens, that triggers compaction. Between 100K and 1M."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.auto_compact_limit"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .auto_compact_limit
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .auto_compact_limit = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("agent_chat.auto_compact", agent_chat => auto_compact),
+                USER,
+            ),
+            setting(
+                n!("Context Limit"),
+                n!("The context size, in tokens, that triggers compaction. Between 100K and 1M."),
+                settings_field!("agent_chat.auto_compact_limit", agent_chat => auto_compact_limit),
+                USER,
+            ),
         ]
     }
 
@@ -8412,62 +4735,18 @@ fn agent_chat_page() -> SettingsPage {
                 })),
                 files: USER,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Commit Message Model"),
-                description: n!(
-                    "The model that writes commit messages. When unset, a small, fast model."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.commit_message.model"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .commit_message
-                            .as_ref()?
-                            .model
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .commit_message
-                            .get_or_insert_default()
-                            .model = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Commit Message Instructions"),
-                description: n!(
-                    "Extra instructions for commit messages, such as the language or style to use."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("agent_chat.commit_message.instructions"),
-                    pick: |settings_content| {
-                        settings_content
-                            .agent_chat
-                            .as_ref()?
-                            .commit_message
-                            .as_ref()?
-                            .instructions
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent_chat
-                            .get_or_insert_default()
-                            .commit_message
-                            .get_or_insert_default()
-                            .instructions = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Commit Message Model"),
+                n!("The model that writes commit messages. When unset, a small, fast model."),
+                settings_field!("agent_chat.commit_message.model", agent_chat => commit_message => model),
+                USER,
+            ),
+            setting(
+                n!("Commit Message Instructions"),
+                n!("Extra instructions for commit messages, such as the language or style to use."),
+                settings_field!("agent_chat.commit_message.instructions", agent_chat => commit_message => instructions),
+                USER,
+            ),
         ]
     }
 
@@ -8540,13 +4819,7 @@ fn network_page() -> SettingsPage {
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Proxy"),
                 description: n!("The proxy to use for network requests."),
-                field: Box::new(SettingField {
-                    json_path: Some("proxy"),
-                    pick: |settings_content| settings_content.proxy.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.proxy = value;
-                    },
-                }),
+                field: Box::new(settings_field!("proxy", proxy)),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     placeholder: Some("socks5h://localhost:10808"),
                     ..Default::default()
@@ -8620,198 +4893,80 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 metadata: None,
                 files: USER | PROJECT,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Hard Tabs"),
-                description: n!(
-                    "Whether to indent lines using tab characters, as opposed to multiple spaces."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).hard_tabs"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.hard_tabs.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.hard_tabs = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Indent"),
-                description: n!("Controls automatic indentation behavior when typing."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).auto_indent"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.auto_indent.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.auto_indent = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Auto Indent On Paste"),
-                description: n!(
+            setting(
+                n!("Hard Tabs"),
+                n!("Whether to indent lines using tab characters, as opposed to multiple spaces."),
+                language_field!("languages.$(language).hard_tabs", hard_tabs),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Auto Indent"),
+                n!("Controls automatic indentation behavior when typing."),
+                language_field!("languages.$(language).auto_indent", auto_indent),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Auto Indent On Paste"),
+                n!(
                     "Whether indentation of pasted content should be adjusted based on the context."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).auto_indent_on_paste"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.auto_indent_on_paste.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.auto_indent_on_paste = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!(
+                    "languages.$(language).auto_indent_on_paste",
+                    auto_indent_on_paste
+                ),
+                USER | PROJECT,
+            ),
         ]
     }
 
     fn wrapping_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader(n!("Wrapping")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Soft Wrap"),
-                description: n!("How to soft-wrap long lines of text."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).soft_wrap"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.soft_wrap.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.soft_wrap = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Soft Wrap Indent"),
-                description: n!("How to indent soft-wrapped lines."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).soft_wrap_indent"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.soft_wrap_indent.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.soft_wrap_indent = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Wrap Guides"),
-                description: n!("Show wrap guides in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).show_wrap_guides"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.show_wrap_guides.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.show_wrap_guides = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Preferred Line Length"),
-                description: n!(
+            setting(
+                n!("Soft Wrap"),
+                n!("How to soft-wrap long lines of text."),
+                language_field!("languages.$(language).soft_wrap", soft_wrap),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Soft Wrap Indent"),
+                n!("How to indent soft-wrapped lines."),
+                language_field!("languages.$(language).soft_wrap_indent", soft_wrap_indent),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Show Wrap Guides"),
+                n!("Show wrap guides in the editor."),
+                language_field!("languages.$(language).show_wrap_guides", show_wrap_guides),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Preferred Line Length"),
+                n!(
                     "The column at which to soft-wrap lines, for buffers where soft-wrap is enabled."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).preferred_line_length"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.preferred_line_length.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.preferred_line_length = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!(
+                    "languages.$(language).preferred_line_length",
+                    preferred_line_length
+                ),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Wrap Guides"),
                 description: n!("Character counts at which to show wrap guides in the editor."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("languages.$(language).wrap_guides"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.wrap_guides.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.wrap_guides = value;
-                                },
-                            )
-                        },
-                    }
-                    .unimplemented(),
+                    language_field!("languages.$(language).wrap_guides", wrap_guides)
+                        .unimplemented(),
                 ),
                 metadata: None,
                 files: USER | PROJECT,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Allow Rewrap"),
-                description: n!(
-                    "Controls where the `editor::rewrap` action is allowed for this language."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).allow_rewrap"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.allow_rewrap.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.allow_rewrap = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+            setting(
+                n!("Allow Rewrap"),
+                n!("Controls where the `editor::rewrap` action is allowed for this language."),
+                language_field!("languages.$(language).allow_rewrap", allow_rewrap),
+                USER | PROJECT,
+            ),
         ]
     }
 
@@ -8948,87 +5103,42 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 ),
                 field: Box::new(
                     // TODO(settings_ui): this setting should just be a bool
-                    SettingField {
-                        json_path: Some("languages.$(language).format_on_save"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.format_on_save.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.format_on_save = value;
-                                },
-                            )
-                        },
-                    },
+                    language_field!("languages.$(language).format_on_save", format_on_save),
                 ),
                 metadata: None,
                 files: USER | PROJECT,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Remove Trailing Whitespace On Save"),
-                description: n!(
+            setting(
+                n!("Remove Trailing Whitespace On Save"),
+                n!(
                     "Whether or not to remove any trailing whitespace from lines of a buffer before saving it."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).remove_trailing_whitespace_on_save"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.remove_trailing_whitespace_on_save.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.remove_trailing_whitespace_on_save = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Ensure Final Newline On Save"),
-                description: n!(
+                language_field!(
+                    "languages.$(language).remove_trailing_whitespace_on_save",
+                    remove_trailing_whitespace_on_save
+                ),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Ensure Final Newline On Save"),
+                n!(
                     "Whether or not to ensure there's a single newline at the end of a buffer when saving it."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).ensure_final_newline_on_save"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.ensure_final_newline_on_save.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.ensure_final_newline_on_save = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!(
+                    "languages.$(language).ensure_final_newline_on_save",
+                    ensure_final_newline_on_save
+                ),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Line Ending"),
                 description: n!(
                     "How line endings should be handled for new files and during format and save operations."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).line_ending"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.line_ending.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.line_ending = value;
-                        })
-                    },
-                }),
+                field: Box::new(language_field!(
+                    "languages.$(language).line_ending",
+                    line_ending
+                )),
                 metadata: Some(Box::new(SettingsFieldMetadata {
                     should_do_titlecase: Some(false),
                     ..Default::default()
@@ -9039,70 +5149,30 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 title: n!("Formatter"),
                 description: n!("How to perform a buffer format."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("languages.$(language).formatter"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.formatter.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.formatter = value;
-                                },
-                            )
-                        },
-                    }
-                    .unimplemented(),
+                    language_field!("languages.$(language).formatter", formatter).unimplemented(),
                 ),
                 metadata: None,
                 files: USER | PROJECT,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Use On Type Format"),
-                description: n!(
+            setting(
+                n!("Use On Type Format"),
+                n!(
                     "Whether to use additional LSP queries to format (and amend) the code after every \"trigger\" symbol input, defined by LSP server capabilities"
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).use_on_type_format"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.use_on_type_format.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.use_on_type_format = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!(
+                    "languages.$(language).use_on_type_format",
+                    use_on_type_format
+                ),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Code Actions On Format"),
                 description: n!("Additional code actions to run when formatting."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("languages.$(language).code_actions_on_format"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.code_actions_on_format.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.code_actions_on_format = value;
-                                },
-                            )
-                        },
-                    }
+                    language_field!(
+                        "languages.$(language).code_actions_on_format",
+                        code_actions_on_format
+                    )
                     .unimplemented(),
                 ),
                 metadata: None,
@@ -9114,69 +5184,33 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn autoclose_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader(n!("Autoclose")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Use Autoclose"),
-                description: n!(
+            setting(
+                n!("Use Autoclose"),
+                n!(
                     "Whether to automatically type closing characters for you. For example, when you type '(', Wu will automatically add a closing ')' at the correct position."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).use_autoclose"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.use_autoclose.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.use_autoclose = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Use Auto Surround"),
-                description: n!(
+                language_field!("languages.$(language).use_autoclose", use_autoclose),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Use Auto Surround"),
+                n!(
                     "Whether to automatically surround text with characters for you. For example, when you select text and type '(', Wu will automatically surround text with ()."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).use_auto_surround"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.use_auto_surround.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.use_auto_surround = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Always Treat Brackets As Autoclosed"),
-                description: n!(
+                language_field!("languages.$(language).use_auto_surround", use_auto_surround),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Always Treat Brackets As Autoclosed"),
+                n!(
                     "Controls whether the closing characters are always skipped over and auto-removed no matter how they were inserted."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).always_treat_brackets_as_autoclosed"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.always_treat_brackets_as_autoclosed.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.always_treat_brackets_as_autoclosed = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!(
+                    "languages.$(language).always_treat_brackets_as_autoclosed",
+                    always_treat_brackets_as_autoclosed
+                ),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("JSX Tag Auto Close"),
                 description: n!("Whether to automatically close JSX tags."),
@@ -9203,25 +5237,12 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn whitespace_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader(n!("Whitespace")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Whitespaces"),
-                description: n!("Whether to show tabs and spaces in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).show_whitespaces"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.show_whitespaces.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.show_whitespaces = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+            setting(
+                n!("Show Whitespaces"),
+                n!("Whether to show tabs and spaces in the editor."),
+                language_field!("languages.$(language).show_whitespaces", show_whitespaces),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Space Whitespace Indicator"),
                 description: n!(
@@ -9284,48 +5305,28 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn completions_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader(n!("Completions")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Completions On Input"),
-                description: n!(
+            setting(
+                n!("Show Completions On Input"),
+                n!(
                     "Whether to pop the completions menu while typing in an editor without explicitly requesting it."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).show_completions_on_input"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.show_completions_on_input.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.show_completions_on_input = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Show Completion Documentation"),
-                description: n!(
+                language_field!(
+                    "languages.$(language).show_completions_on_input",
+                    show_completions_on_input
+                ),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Show Completion Documentation"),
+                n!(
                     "Whether to display inline and alongside documentation for items in the completions menu."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).show_completion_documentation"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.show_completion_documentation.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.show_completion_documentation = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!(
+                    "languages.$(language).show_completion_documentation",
+                    show_completion_documentation
+                ),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Words"),
                 description: n!("Controls how words are completed."),
@@ -9369,55 +5370,35 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                 metadata: None,
                 files: USER | PROJECT,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Completion Menu Scrollbar"),
-                description: n!("When to show the scrollbar in the completion menu."),
-                field: Box::new(SettingField {
-                    json_path: Some("editor.completion_menu_scrollbar"),
-                    pick: |settings_content| {
-                        settings_content.editor.completion_menu_scrollbar.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.completion_menu_scrollbar = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Completion Detail Alignment"),
-                description: n!(
-                    "Whether to align detail text in code completions context menus left or right."
+            setting(
+                n!("Completion Menu Scrollbar"),
+                n!("When to show the scrollbar in the completion menu."),
+                settings_field!(
+                    "editor.completion_menu_scrollbar",
+                    editor.completion_menu_scrollbar
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("editor.completion_detail_alignment"),
-                    pick: |settings_content| {
-                        settings_content.editor.completion_detail_alignment.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.completion_detail_alignment = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Completion Menu Item Kind"),
-                description: n!(
+                USER,
+            ),
+            setting(
+                n!("Completion Detail Alignment"),
+                n!("Whether to align detail text in code completions context menus left or right."),
+                settings_field!(
+                    "editor.completion_detail_alignment",
+                    editor.completion_detail_alignment
+                ),
+                USER,
+            ),
+            setting(
+                n!("Completion Menu Item Kind"),
+                n!(
                     "How to display the LSP item kind (function, method, variable, etc.) of each entry in the completions menu."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("editor.completion_menu_item_kind"),
-                    pick: |settings_content| {
-                        settings_content.editor.completion_menu_item_kind.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.completion_menu_item_kind = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!(
+                    "editor.completion_menu_item_kind",
+                    editor.completion_menu_item_kind
+                ),
+                USER,
+            ),
         ]
     }
 
@@ -9708,179 +5689,78 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
     fn miscellaneous_section() -> [SettingsPageItem; 8] {
         [
             SettingsPageItem::SectionHeader(n!("Miscellaneous")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Language Detection"),
-                description: n!(
-                    "Whether to enable automatic language detection in unsaved buffers."
-                ),
-                field: Box::new(SettingField {
-                    json_path: Some("language_detection"),
-                    pick: |settings_content| settings_content.editor.language_detection.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.language_detection = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Word Diff Enabled"),
-                description: n!(
+            setting(
+                n!("Language Detection"),
+                n!("Whether to enable automatic language detection in unsaved buffers."),
+                settings_field!("language_detection", editor.language_detection),
+                USER,
+            ),
+            setting(
+                n!("Word Diff Enabled"),
+                n!(
                     "Whether to enable word diff highlighting in the editor. When enabled, changed words within modified lines are highlighted to show exactly what changed."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).word_diff_enabled"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.word_diff_enabled.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.word_diff_enabled = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!("languages.$(language).word_diff_enabled", word_diff_enabled),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Debuggers"),
                 description: n!("Preferred debuggers for this language."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("languages.$(language).debuggers"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.debuggers.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.debuggers = value;
-                                },
-                            )
-                        },
-                    }
-                    .unimplemented(),
+                    language_field!("languages.$(language).debuggers", debuggers).unimplemented(),
                 ),
                 metadata: None,
                 files: USER | PROJECT,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Middle Click Paste"),
-                description: n!("Enable middle-click paste on Linux."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).editor.middle_click_paste"),
-                    pick: |settings_content| settings_content.editor.middle_click_paste.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.middle_click_paste = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Extend Comment On Newline"),
-                description: n!(
+            setting(
+                n!("Middle Click Paste"),
+                n!("Enable middle-click paste on Linux."),
+                settings_field!(
+                    "languages.$(language).editor.middle_click_paste",
+                    editor.middle_click_paste
+                ),
+                USER,
+            ),
+            setting(
+                n!("Extend Comment On Newline"),
+                n!(
                     "Whether to start a new line with a comment when a previous line is a comment as well."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).extend_comment_on_newline"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.extend_comment_on_newline.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.extend_comment_on_newline = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Colorize Brackets"),
-                description: n!("Whether to colorize brackets in the editor."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).colorize_brackets"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.colorize_brackets.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.colorize_brackets = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Vim/Emacs Modeline Support"),
-                description: n!("Number of lines to search for modelines (set to 0 to disable)."),
-                field: Box::new(SettingField {
-                    json_path: Some("modeline_lines"),
-                    pick: |settings_content| settings_content.modeline_lines.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.modeline_lines = value;
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!(
+                    "languages.$(language).extend_comment_on_newline",
+                    extend_comment_on_newline
+                ),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Colorize Brackets"),
+                n!("Whether to colorize brackets in the editor."),
+                language_field!("languages.$(language).colorize_brackets", colorize_brackets),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Vim/Emacs Modeline Support"),
+                n!("Number of lines to search for modelines (set to 0 to disable)."),
+                settings_field!("modeline_lines", modeline_lines),
+                USER | PROJECT,
+            ),
         ]
     }
 
     fn global_only_miscellaneous_sub_section() -> [SettingsPageItem; 4] {
         [
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Image Viewer"),
-                description: n!("The unit for image file sizes."),
-                field: Box::new(SettingField {
-                    json_path: Some("image_viewer.unit"),
-                    pick: |settings_content| {
-                        settings_content
-                            .image_viewer
-                            .as_ref()
-                            .and_then(|image_viewer| image_viewer.unit.as_ref())
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.image_viewer.get_or_insert_default().unit = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Open Markdown Files in Preview"),
-                description: n!("Whether to automatically open Markdown files in the preview."),
-                field: Box::new(SettingField {
-                    json_path: Some("markdown_preview.open_markdown_files_in_preview"),
-                    pick: |settings_content| {
-                        settings_content
-                            .markdown_preview
-                            .as_ref()?
-                            .open_markdown_files_in_preview
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .markdown_preview
-                            .get_or_insert_default()
-                            .open_markdown_files_in_preview = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+            setting(
+                n!("Image Viewer"),
+                n!("The unit for image file sizes."),
+                settings_field!("image_viewer.unit", image_viewer => unit),
+                USER,
+            ),
+            setting(
+                n!("Open Markdown Files in Preview"),
+                n!("Whether to automatically open Markdown files in the preview."),
+                settings_field!("markdown_preview.open_markdown_files_in_preview", markdown_preview => open_markdown_files_in_preview),
+                USER,
+            ),
             SettingsPageItem::DynamicItem(DynamicItem {
                 discriminant: SettingItem {
                     files: USER,
@@ -9922,73 +5802,39 @@ pub(crate) fn language_settings_data() -> Box<[SettingsPageItem]> {
                         description: n!(
                             "Maximum content width in pixels. Content will be centered when the pane is wider than this value."
                         ),
-                        field: Box::new(SettingField {
-                            json_path: Some("markdown_preview.max_width"),
-                            pick: |settings_content| {
-                                settings_content
-                                    .markdown_preview
-                                    .as_ref()?
-                                    .max_width
-                                    .as_ref()
-                            },
-                            write: |settings_content, value, _| {
-                                settings_content
-                                    .markdown_preview
-                                    .get_or_insert_default()
-                                    .max_width = value;
-                            },
-                        }),
+                        field: Box::new(
+                            settings_field!("markdown_preview.max_width", markdown_preview => max_width),
+                        ),
                         metadata: None,
                     }],
                 ],
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Drop Size Target"),
-                description: n!(
+            setting(
+                n!("Drop Size Target"),
+                n!(
                     "Relative size of the drop target in the editor that will open dropped file as a split pane."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("drop_target_size"),
-                    pick: |settings_content| settings_content.workspace.drop_target_size.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.workspace.drop_target_size = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
+                settings_field!("drop_target_size", workspace.drop_target_size),
+                USER,
+            ),
         ]
     }
 
     let is_global = active_language().is_none();
 
-    let code_lens_item = [SettingsPageItem::SettingItem(SettingItem {
-        title: n!("Code Lens"),
-        description: n!("Whether and how to display code lenses from language servers."),
-        field: Box::new(SettingField {
-            json_path: Some("code_lens"),
-            pick: |settings_content| settings_content.editor.code_lens.as_ref(),
-            write: |settings_content, value, _| {
-                settings_content.editor.code_lens = value;
-            },
-        }),
-        metadata: None,
-        files: USER,
-    })];
+    let code_lens_item = [setting(
+        n!("Code Lens"),
+        n!("Whether and how to display code lenses from language servers."),
+        settings_field!("code_lens", editor.code_lens),
+        USER,
+    )];
 
-    let lsp_document_colors_item = [SettingsPageItem::SettingItem(SettingItem {
-        title: n!("LSP Document Colors"),
-        description: n!("How to render LSP color previews in the editor."),
-        field: Box::new(SettingField {
-            json_path: Some("lsp_document_colors"),
-            pick: |settings_content| settings_content.editor.lsp_document_colors.as_ref(),
-            write: |settings_content, value, _| {
-                settings_content.editor.lsp_document_colors = value;
-            },
-        }),
-        metadata: None,
-        files: USER,
-    })];
+    let lsp_document_colors_item = [setting(
+        n!("LSP Document Colors"),
+        n!("How to render LSP color previews in the editor."),
+        settings_field!("lsp_document_colors", editor.lsp_document_colors),
+        USER,
+    )];
 
     if is_global {
         concat_sections!(
@@ -10029,194 +5875,95 @@ pub(crate) fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
     fn lsp_section() -> [SettingsPageItem; 10] {
         [
             SettingsPageItem::SectionHeader(n!("LSP")),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Enable Language Server"),
-                description: n!("Whether to use language servers to provide code intelligence."),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).enable_language_server"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.enable_language_server.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.enable_language_server = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+            setting(
+                n!("Enable Language Server"),
+                n!("Whether to use language servers to provide code intelligence."),
+                language_field!(
+                    "languages.$(language).enable_language_server",
+                    enable_language_server
+                ),
+                USER | PROJECT,
+            ),
             SettingsPageItem::SettingItem(SettingItem {
                 title: n!("Language Servers"),
                 description: n!(
                     "The list of language servers to use (or disable) for this language."
                 ),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("languages.$(language).language_servers"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.language_servers.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.language_servers = value;
-                                },
-                            )
-                        },
-                    }
-                    .unimplemented(),
+                    language_field!("languages.$(language).language_servers", language_servers)
+                        .unimplemented(),
                 ),
                 metadata: None,
                 files: USER | PROJECT,
             }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Linked Edits"),
-                description: n!(
+            setting(
+                n!("Linked Edits"),
+                n!(
                     "Whether to perform linked edits of associated ranges, if the LS supports it. For example, when editing opening <html> tag, the contents of the closing </html> tag will be edited as well."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).linked_edits"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.linked_edits.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.linked_edits = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Go To Definition Fallback"),
-                description: n!(
+                language_field!("languages.$(language).linked_edits", linked_edits),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("Go To Definition Fallback"),
+                n!(
                     "Whether to follow-up empty Go to definition responses from the language server."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("go_to_definition_fallback"),
-                    pick: |settings_content| {
-                        settings_content.editor.go_to_definition_fallback.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.go_to_definition_fallback = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Go To Definition Scroll Strategy"),
-                description: n!(
+                settings_field!(
+                    "go_to_definition_fallback",
+                    editor.go_to_definition_fallback
+                ),
+                USER,
+            ),
+            setting(
+                n!("Go To Definition Scroll Strategy"),
+                n!(
                     "How to scroll the target into view when navigating to a definition or reference."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("go_to_definition_scroll_strategy"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .go_to_definition_scroll_strategy
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.editor.go_to_definition_scroll_strategy = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("LSP Results Location"),
-                description: n!(
+                settings_field!(
+                    "go_to_definition_scroll_strategy",
+                    editor.go_to_definition_scroll_strategy
+                ),
+                USER,
+            ),
+            setting(
+                n!("LSP Results Location"),
+                n!(
                     "Where to show LSP results that can contain multiple locations (Go to Definition, Go to Implementation, Find All References)."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("lsp_results_location"),
-                    pick: |settings_content| settings_content.editor.lsp_results_location.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.editor.lsp_results_location = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("Semantic Tokens"),
-                description: n!(
+                settings_field!("lsp_results_location", editor.lsp_results_location),
+                USER,
+            ),
+            setting(
+                n!("Semantic Tokens"),
+                n!(
                     "Off: Do not request semantic tokens from language servers.\nCombined: Use LSP semantic tokens together with tree-sitter highlighting.\nFull: Use LSP semantic tokens exclusively, replacing tree-sitter highlighting."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).semantic_tokens"),
-                    pick: |settings_content| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .semantic_tokens
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .project
-                            .all_languages
-                            .defaults
-                            .semantic_tokens = value;
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("LSP Folding Ranges"),
-                description: n!(
+                settings_field!(
+                    "languages.$(language).semantic_tokens",
+                    project.all_languages.defaults.semantic_tokens
+                ),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("LSP Folding Ranges"),
+                n!(
                     "When enabled, use folding ranges from the language server instead of indent-based folding."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).document_folding_ranges"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.document_folding_ranges.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.document_folding_ranges = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: n!("LSP Document Symbols"),
-                description: n!(
+                language_field!(
+                    "languages.$(language).document_folding_ranges",
+                    document_folding_ranges
+                ),
+                USER | PROJECT,
+            ),
+            setting(
+                n!("LSP Document Symbols"),
+                n!(
                     "When enabled, use the language server's document symbols for outlines and breadcrumbs instead of tree-sitter."
                 ),
-                field: Box::new(SettingField {
-                    json_path: Some("languages.$(language).document_symbols"),
-                    pick: |settings_content| {
-                        language_settings_field(settings_content, |language| {
-                            language.document_symbols.as_ref()
-                        })
-                    },
-                    write: |settings_content, value, _| {
-                        language_settings_field_mut(settings_content, value, |language, value| {
-                            language.document_symbols = value;
-                        })
-                    },
-                }),
-                metadata: None,
-                files: USER | PROJECT,
-            }),
+                language_field!("languages.$(language).document_symbols", document_symbols),
+                USER | PROJECT,
+            ),
         ]
     }
 
@@ -10295,24 +6042,7 @@ pub(crate) fn non_editor_language_settings_data() -> Box<[SettingsPageItem]> {
                 title: n!("Debuggers"),
                 description: n!("Preferred debuggers for this language."),
                 field: Box::new(
-                    SettingField {
-                        json_path: Some("languages.$(language).debuggers"),
-                        pick: |settings_content| {
-                            language_settings_field(settings_content, |language| {
-                                language.debuggers.as_ref()
-                            })
-                        },
-                        write: |settings_content, value, _| {
-                            language_settings_field_mut(
-                                settings_content,
-                                value,
-                                |language, value| {
-                                    language.debuggers = value;
-                                },
-                            )
-                        },
-                    }
-                    .unimplemented(),
+                    language_field!("languages.$(language).debuggers", debuggers).unimplemented(),
                 ),
                 metadata: None,
                 files: USER | PROJECT,

@@ -1,3 +1,5 @@
+#[macro_use]
+mod compat;
 mod since_v0_0_1;
 mod since_v0_0_4;
 mod since_v0_0_6;
@@ -5,7 +7,6 @@ mod since_v0_1_0;
 mod since_v0_2_0;
 mod since_v0_3_0;
 mod since_v0_4_0;
-mod since_v0_5_0;
 mod since_v0_6_0;
 mod since_v0_8_0;
 use dap::DebugRequest;
@@ -92,7 +93,7 @@ pub fn authorize_access_to_unreleased_wasm_api_version(
 pub enum Extension {
     V0_8_0(since_v0_8_0::Extension),
     V0_6_0(since_v0_6_0::Extension),
-    V0_5_0(since_v0_5_0::Extension),
+    V0_5_0(since_v0_4_0::Extension),
     V0_4_0(since_v0_4_0::Extension),
     V0_3_0(since_v0_3_0::Extension),
     V0_2_0(since_v0_2_0::Extension),
@@ -100,6 +101,14 @@ pub enum Extension {
     V0_0_6(since_v0_0_6::Extension),
     V0_0_4(since_v0_0_4::Extension),
     V0_0_1(since_v0_0_1::Extension),
+}
+
+macro_rules! dispatch {
+    ($extension:expr, $($($version:ident)|+ => |$binding:tt| $body:expr),+ $(,)?) => {
+        match $extension {
+            $($(Extension::$version($binding) => $body,)+)+
+        }
+    };
 }
 
 impl Extension {
@@ -132,16 +141,6 @@ impl Extension {
             .map_err(anyhow::Error::from)
             .context("failed to instantiate wasm extension")?;
             Ok(Self::V0_6_0(extension))
-        } else if version >= since_v0_5_0::MIN_VERSION {
-            let extension = since_v0_5_0::Extension::instantiate_async(
-                store,
-                component,
-                since_v0_5_0::linker(executor),
-            )
-            .await
-            .map_err(anyhow::Error::from)
-            .context("failed to instantiate wasm extension")?;
-            Ok(Self::V0_5_0(extension))
         } else if version >= since_v0_4_0::MIN_VERSION {
             let extension = since_v0_4_0::Extension::instantiate_async(
                 store,
@@ -151,7 +150,11 @@ impl Extension {
             .await
             .map_err(anyhow::Error::from)
             .context("failed to instantiate wasm extension")?;
-            Ok(Self::V0_4_0(extension))
+            if version >= Version::new(0, 5, 0) {
+                Ok(Self::V0_5_0(extension))
+            } else {
+                Ok(Self::V0_4_0(extension))
+            }
         } else if version >= since_v0_3_0::MIN_VERSION {
             let extension = since_v0_3_0::Extension::instantiate_async(
                 store,
@@ -216,18 +219,12 @@ impl Extension {
     }
 
     pub async fn call_init_extension(&self, store: &mut Store<WasmState>) -> wasmtime::Result<()> {
-        match self {
-            Extension::V0_8_0(ext) => ext.call_init_extension(store).await,
-            Extension::V0_6_0(ext) => ext.call_init_extension(store).await,
-            Extension::V0_5_0(ext) => ext.call_init_extension(store).await,
-            Extension::V0_4_0(ext) => ext.call_init_extension(store).await,
-            Extension::V0_3_0(ext) => ext.call_init_extension(store).await,
-            Extension::V0_2_0(ext) => ext.call_init_extension(store).await,
-            Extension::V0_1_0(ext) => ext.call_init_extension(store).await,
-            Extension::V0_0_6(ext) => ext.call_init_extension(store).await,
-            Extension::V0_0_4(ext) => ext.call_init_extension(store).await,
-            Extension::V0_0_1(ext) => ext.call_init_extension(store).await,
-        }
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 | V0_2_0 | V0_1_0
+            | V0_0_6 | V0_0_4 | V0_0_1 => |ext| {
+                ext.call_init_extension(store).await
+            },
+        )
     }
 
     pub async fn call_language_server_command(
@@ -237,63 +234,45 @@ impl Extension {
         language_name: &LanguageName,
         resource: Resource<Arc<dyn WorktreeDelegate>>,
     ) -> wasmtime::Result<Result<Command, String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 => |ext| {
                 ext.call_language_server_command(store, &language_server_id.0, resource)
                     .await
-            }
-            Extension::V0_6_0(ext) => {
-                ext.call_language_server_command(store, &language_server_id.0, resource)
-                    .await
-            }
-            Extension::V0_5_0(ext) => {
-                ext.call_language_server_command(store, &language_server_id.0, resource)
-                    .await
-            }
-            Extension::V0_4_0(ext) => {
-                ext.call_language_server_command(store, &language_server_id.0, resource)
-                    .await
-            }
-            Extension::V0_3_0(ext) => {
-                ext.call_language_server_command(store, &language_server_id.0, resource)
-                    .await
-            }
-            Extension::V0_2_0(ext) => Ok(ext
-                .call_language_server_command(store, &language_server_id.0, resource)
-                .await?
-                .map(|command| command.into())),
-            Extension::V0_1_0(ext) => Ok(ext
-                .call_language_server_command(store, &language_server_id.0, resource)
-                .await?
-                .map(|command| command.into())),
-            Extension::V0_0_6(ext) => Ok(ext
-                .call_language_server_command(store, &language_server_id.0, resource)
-                .await?
-                .map(|command| command.into())),
-            Extension::V0_0_4(ext) => Ok(ext
-                .call_language_server_command(
-                    store,
-                    &LanguageServerConfig {
-                        name: language_server_id.0.to_string(),
-                        language_name: language_name.to_string(),
-                    },
-                    resource,
-                )
-                .await?
-                .map(|command| command.into())),
-            Extension::V0_0_1(ext) => Ok(ext
-                .call_language_server_command(
-                    store,
-                    &LanguageServerConfig {
-                        name: language_server_id.0.to_string(),
-                        language_name: language_name.to_string(),
-                    }
-                    .into(),
-                    resource,
-                )
-                .await?
-                .map(|command| command.into())),
-        }
+            },
+            V0_2_0 | V0_1_0 | V0_0_6 => |ext| {
+                Ok(ext
+                    .call_language_server_command(store, &language_server_id.0, resource)
+                    .await?
+                    .map(|command| command.into()))
+            },
+            V0_0_4 => |ext| {
+                Ok(ext
+                    .call_language_server_command(
+                        store,
+                        &LanguageServerConfig {
+                            name: language_server_id.0.to_string(),
+                            language_name: language_name.to_string(),
+                        },
+                        resource,
+                    )
+                    .await?
+                    .map(|command| command.into()))
+            },
+            V0_0_1 => |ext| {
+                Ok(ext
+                    .call_language_server_command(
+                        store,
+                        &LanguageServerConfig {
+                            name: language_server_id.0.to_string(),
+                            language_name: language_name.to_string(),
+                        }
+                        .into(),
+                        resource,
+                    )
+                    .await?
+                    .map(|command| command.into()))
+            },
+        )
     }
 
     pub async fn call_language_server_initialization_options(
@@ -303,72 +282,16 @@ impl Extension {
         language_name: &LanguageName,
         resource: Resource<Arc<dyn WorktreeDelegate>>,
     ) -> wasmtime::Result<Result<Option<String>, String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 | V0_2_0 | V0_1_0 | V0_0_6 => |ext| {
                 ext.call_language_server_initialization_options(
                     store,
                     &language_server_id.0,
                     resource,
                 )
                 .await
-            }
-            Extension::V0_6_0(ext) => {
-                ext.call_language_server_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_5_0(ext) => {
-                ext.call_language_server_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_4_0(ext) => {
-                ext.call_language_server_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_3_0(ext) => {
-                ext.call_language_server_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_2_0(ext) => {
-                ext.call_language_server_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_1_0(ext) => {
-                ext.call_language_server_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_0_6(ext) => {
-                ext.call_language_server_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_0_4(ext) => {
+            },
+            V0_0_4 => |ext| {
                 ext.call_language_server_initialization_options(
                     store,
                     &LanguageServerConfig {
@@ -378,8 +301,8 @@ impl Extension {
                     resource,
                 )
                 .await
-            }
-            Extension::V0_0_1(ext) => {
+            },
+            V0_0_1 => |ext| {
                 ext.call_language_server_initialization_options(
                     store,
                     &LanguageServerConfig {
@@ -390,8 +313,8 @@ impl Extension {
                     resource,
                 )
                 .await
-            }
-        }
+            },
+        )
     }
 
     pub async fn call_language_server_workspace_configuration(
@@ -400,73 +323,17 @@ impl Extension {
         language_server_id: &LanguageServerName,
         resource: Resource<Arc<dyn WorktreeDelegate>>,
     ) -> wasmtime::Result<Result<Option<String>, String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 | V0_2_0 | V0_1_0 | V0_0_6 => |ext| {
                 ext.call_language_server_workspace_configuration(
                     store,
                     &language_server_id.0,
                     resource,
                 )
                 .await
-            }
-            Extension::V0_6_0(ext) => {
-                ext.call_language_server_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_5_0(ext) => {
-                ext.call_language_server_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_4_0(ext) => {
-                ext.call_language_server_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_3_0(ext) => {
-                ext.call_language_server_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_2_0(ext) => {
-                ext.call_language_server_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_1_0(ext) => {
-                ext.call_language_server_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_0_6(ext) => {
-                ext.call_language_server_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_0_4(_) | Extension::V0_0_1(_) => Ok(Ok(None)),
-        }
+            },
+            V0_0_4 | V0_0_1 => |_| Ok(Ok(None)),
+        )
     }
 
     pub async fn call_language_server_initialization_options_schema(
@@ -530,8 +397,8 @@ impl Extension {
         target_language_server_id: &LanguageServerName,
         resource: Resource<Arc<dyn WorktreeDelegate>>,
     ) -> wasmtime::Result<Result<Option<String>, String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 => |ext| {
                 ext.call_language_server_additional_initialization_options(
                     store,
                     &language_server_id.0,
@@ -539,41 +406,9 @@ impl Extension {
                     resource,
                 )
                 .await
-            }
-            Extension::V0_6_0(ext) => {
-                ext.call_language_server_additional_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    &target_language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_5_0(ext) => {
-                ext.call_language_server_additional_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    &target_language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_4_0(ext) => {
-                ext.call_language_server_additional_initialization_options(
-                    store,
-                    &language_server_id.0,
-                    &target_language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_3_0(_)
-            | Extension::V0_2_0(_)
-            | Extension::V0_1_0(_)
-            | Extension::V0_0_6(_)
-            | Extension::V0_0_4(_)
-            | Extension::V0_0_1(_) => Ok(Ok(None)),
-        }
+            },
+            V0_3_0 | V0_2_0 | V0_1_0 | V0_0_6 | V0_0_4 | V0_0_1 => |_| Ok(Ok(None)),
+        )
     }
 
     pub async fn call_language_server_additional_workspace_configuration(
@@ -583,8 +418,8 @@ impl Extension {
         target_language_server_id: &LanguageServerName,
         resource: Resource<Arc<dyn WorktreeDelegate>>,
     ) -> wasmtime::Result<Result<Option<String>, String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 => |ext| {
                 ext.call_language_server_additional_workspace_configuration(
                     store,
                     &language_server_id.0,
@@ -592,41 +427,9 @@ impl Extension {
                     resource,
                 )
                 .await
-            }
-            Extension::V0_6_0(ext) => {
-                ext.call_language_server_additional_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    &target_language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_5_0(ext) => {
-                ext.call_language_server_additional_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    &target_language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_4_0(ext) => {
-                ext.call_language_server_additional_workspace_configuration(
-                    store,
-                    &language_server_id.0,
-                    &target_language_server_id.0,
-                    resource,
-                )
-                .await
-            }
-            Extension::V0_3_0(_)
-            | Extension::V0_2_0(_)
-            | Extension::V0_1_0(_)
-            | Extension::V0_0_6(_)
-            | Extension::V0_0_4(_)
-            | Extension::V0_0_1(_) => Ok(Ok(None)),
-        }
+            },
+            V0_3_0 | V0_2_0 | V0_1_0 | V0_0_6 | V0_0_4 | V0_0_1 => |_| Ok(Ok(None)),
+        )
     }
 
     pub async fn call_labels_for_completions(
@@ -635,104 +438,28 @@ impl Extension {
         language_server_id: &LanguageServerName,
         completions: Vec<latest::Completion>,
     ) -> wasmtime::Result<Result<Vec<Option<CodeLabel>>, String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 => |ext| {
                 ext.call_labels_for_completions(store, &language_server_id.0, &completions)
                     .await
-            }
-            Extension::V0_6_0(ext) => Ok(ext
-                .call_labels_for_completions(
-                    store,
-                    &language_server_id.0,
-                    &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_5_0(ext) => Ok(ext
-                .call_labels_for_completions(
-                    store,
-                    &language_server_id.0,
-                    &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_4_0(ext) => Ok(ext
-                .call_labels_for_completions(
-                    store,
-                    &language_server_id.0,
-                    &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_3_0(ext) => Ok(ext
-                .call_labels_for_completions(
-                    store,
-                    &language_server_id.0,
-                    &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_2_0(ext) => Ok(ext
-                .call_labels_for_completions(
-                    store,
-                    &language_server_id.0,
-                    &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_1_0(ext) => Ok(ext
-                .call_labels_for_completions(
-                    store,
-                    &language_server_id.0,
-                    &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_0_6(ext) => Ok(ext
-                .call_labels_for_completions(
-                    store,
-                    &language_server_id.0,
-                    &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_0_1(_) | Extension::V0_0_4(_) => Ok(Ok(Vec::new())),
-        }
+            },
+            V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 | V0_2_0 | V0_1_0 | V0_0_6 => |ext| {
+                Ok(ext
+                    .call_labels_for_completions(
+                        store,
+                        &language_server_id.0,
+                        &completions.into_iter().map(Into::into).collect::<Vec<_>>(),
+                    )
+                    .await?
+                    .map(|labels| {
+                        labels
+                            .into_iter()
+                            .map(|label| label.map(Into::into))
+                            .collect()
+                    }))
+            },
+            V0_0_1 | V0_0_4 => |_| Ok(Ok(Vec::new())),
+        )
     }
 
     pub async fn call_labels_for_symbols(
@@ -741,104 +468,28 @@ impl Extension {
         language_server_id: &LanguageServerName,
         symbols: Vec<latest::Symbol>,
     ) -> wasmtime::Result<Result<Vec<Option<CodeLabel>>, String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 => |ext| {
                 ext.call_labels_for_symbols(store, &language_server_id.0, &symbols)
                     .await
-            }
-            Extension::V0_6_0(ext) => Ok(ext
-                .call_labels_for_symbols(
-                    store,
-                    &language_server_id.0,
-                    &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_5_0(ext) => Ok(ext
-                .call_labels_for_symbols(
-                    store,
-                    &language_server_id.0,
-                    &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_4_0(ext) => Ok(ext
-                .call_labels_for_symbols(
-                    store,
-                    &language_server_id.0,
-                    &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_3_0(ext) => Ok(ext
-                .call_labels_for_symbols(
-                    store,
-                    &language_server_id.0,
-                    &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_2_0(ext) => Ok(ext
-                .call_labels_for_symbols(
-                    store,
-                    &language_server_id.0,
-                    &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_1_0(ext) => Ok(ext
-                .call_labels_for_symbols(
-                    store,
-                    &language_server_id.0,
-                    &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_0_6(ext) => Ok(ext
-                .call_labels_for_symbols(
-                    store,
-                    &language_server_id.0,
-                    &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
-                )
-                .await?
-                .map(|labels| {
-                    labels
-                        .into_iter()
-                        .map(|label| label.map(Into::into))
-                        .collect()
-                })),
-            Extension::V0_0_1(_) | Extension::V0_0_4(_) => Ok(Ok(Vec::new())),
-        }
+            },
+            V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 | V0_2_0 | V0_1_0 | V0_0_6 => |ext| {
+                Ok(ext
+                    .call_labels_for_symbols(
+                        store,
+                        &language_server_id.0,
+                        &symbols.into_iter().map(Into::into).collect::<Vec<_>>(),
+                    )
+                    .await?
+                    .map(|labels| {
+                        labels
+                            .into_iter()
+                            .map(|label| label.map(Into::into))
+                            .collect()
+                    }))
+            },
+            V0_0_1 | V0_0_4 => |_| Ok(Ok(Vec::new())),
+        )
     }
 
     pub async fn call_suggest_docs_packages(
@@ -846,18 +497,16 @@ impl Extension {
         store: &mut Store<WasmState>,
         provider: &str,
     ) -> wasmtime::Result<Result<Vec<String>, String>> {
-        match self {
-            Extension::V0_8_0(ext) => ext.call_suggest_docs_packages(store, provider).await,
-            Extension::V0_6_0(ext) => ext.call_suggest_docs_packages(store, provider).await,
-            Extension::V0_5_0(ext) => ext.call_suggest_docs_packages(store, provider).await,
-            Extension::V0_4_0(ext) => ext.call_suggest_docs_packages(store, provider).await,
-            Extension::V0_3_0(ext) => ext.call_suggest_docs_packages(store, provider).await,
-            Extension::V0_2_0(ext) => ext.call_suggest_docs_packages(store, provider).await,
-            Extension::V0_1_0(ext) => ext.call_suggest_docs_packages(store, provider).await,
-            Extension::V0_0_1(_) | Extension::V0_0_4(_) | Extension::V0_0_6(_) => Err(
-                wasmtime::Error::msg("`suggest_docs_packages` not available prior to v0.1.0"),
-            ),
-        }
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 | V0_2_0 | V0_1_0 => |ext| {
+                ext.call_suggest_docs_packages(store, provider).await
+            },
+            V0_0_1 | V0_0_4 | V0_0_6 => |_| {
+                Err(
+                    wasmtime::Error::msg("`suggest_docs_packages` not available prior to v0.1.0"),
+                )
+            },
+        )
     }
 
     pub async fn call_index_docs(
@@ -867,39 +516,17 @@ impl Extension {
         package_name: &str,
         kv_store: Resource<Arc<dyn KeyValueStoreDelegate>>,
     ) -> wasmtime::Result<Result<(), String>> {
-        match self {
-            Extension::V0_8_0(ext) => {
+        dispatch!(self,
+            V0_8_0 | V0_6_0 | V0_5_0 | V0_4_0 | V0_3_0 | V0_2_0 | V0_1_0 => |ext| {
                 ext.call_index_docs(store, provider, package_name, kv_store)
                     .await
-            }
-            Extension::V0_6_0(ext) => {
-                ext.call_index_docs(store, provider, package_name, kv_store)
-                    .await
-            }
-            Extension::V0_5_0(ext) => {
-                ext.call_index_docs(store, provider, package_name, kv_store)
-                    .await
-            }
-            Extension::V0_4_0(ext) => {
-                ext.call_index_docs(store, provider, package_name, kv_store)
-                    .await
-            }
-            Extension::V0_3_0(ext) => {
-                ext.call_index_docs(store, provider, package_name, kv_store)
-                    .await
-            }
-            Extension::V0_2_0(ext) => {
-                ext.call_index_docs(store, provider, package_name, kv_store)
-                    .await
-            }
-            Extension::V0_1_0(ext) => {
-                ext.call_index_docs(store, provider, package_name, kv_store)
-                    .await
-            }
-            Extension::V0_0_1(_) | Extension::V0_0_4(_) | Extension::V0_0_6(_) => Err(
-                wasmtime::Error::msg("`index_docs` not available prior to v0.1.0"),
-            ),
-        }
+            },
+            V0_0_1 | V0_0_4 | V0_0_6 => |_| {
+                Err(
+                    wasmtime::Error::msg("`index_docs` not available prior to v0.1.0"),
+                )
+            },
+        )
     }
 
     pub async fn call_get_dap_binary(

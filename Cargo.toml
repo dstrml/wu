@@ -14,6 +14,7 @@ members = [
     "crates/buffer_diff",
     "crates/call_hierarchy",
     "crates/cli",
+    "crates/cli_protocol",
     "crates/client",
     "crates/clock",
     "crates/cloud_api_types",
@@ -190,6 +191,13 @@ members = [
     "tooling/perf",
     "tooling/xtask",
 ]
+exclude = [
+    "vendor/cpal",
+    "vendor/cranelift-assembler-x64",
+    "vendor/encoding_rs",
+    "vendor/ipc-channel",
+    "vendor/psm",
+]
 default-members = ["crates/wu"]
 
 [workspace.package]
@@ -213,6 +221,7 @@ breadcrumbs = { path = "crates/breadcrumbs" }
 buffer_diff = { path = "crates/buffer_diff" }
 call_hierarchy = { path = "crates/call_hierarchy" }
 cli = { path = "crates/cli" }
+cli_protocol = { path = "crates/cli_protocol" }
 client = { path = "crates/client" }
 clock = { path = "crates/clock" }
 cloud_api_types = { path = "crates/cloud_api_types" }
@@ -313,10 +322,9 @@ remote = { path = "crates/remote" }
 remote_connection = { path = "crates/remote_connection" }
 remote_server = { path = "crates/remote_server" }
 reqwest_client = { path = "crates/reqwest_client" }
-rodio = { git = "https://github.com/RustAudio/rodio", rev = "e50e726ddd0292f6ef9de0dda6b90af4ed1fb66a", features = ["wav", "playback", "wav_output", "recording"] }
 rope = { path = "crates/rope" }
-rpc = { path = "crates/rpc" }
-scheduler = { path = "crates/scheduler" }
+rpc = { path = "crates/rpc", default-features = false }
+scheduler = { path = "crates/scheduler", default-features = false }
 search = { path = "crates/search" }
 session = { path = "crates/session" }
 settings = { path = "crates/settings" }
@@ -386,47 +394,30 @@ ashpd = { version = "0.13", default-features = false, features = [
     "trash"
 ] }
 async-channel = "2.5.0"
-async-compat = "0.2.1"
 async-compression = { version = "0.4", features = ["bzip2", "gzip", "futures-io"] }
 async-fs = "2.1"
-async-io = "2.6.0"
 async-lock = "3.4.2"
 async-pipe = { git = "https://github.com/zed-industries/async-pipe-rs", rev = "82d00a04211cf4e1236029aa03e6b6ce2a74c553" }
-# `unstable` is required to compile async-tar's Windows symlink support.
-async-process = "2.5.0"
 async-recursion = "1.0.0"
+# `unstable` is required to compile async-tar's Windows symlink support.
 async-std = { version = "1.12", features = ["unstable"] }
 async-tar = { git = "https://github.com/zed-industries/async-tar", rev = "bd3ad6f89df9a9da7a8535958756d6bf465936a0" }
 async-task = "4.7"
 async-trait = "0.1"
 async-tungstenite = "0.33"
 async_zip = { version = "0.0.18", features = ["deflate", "deflate64"] }
-aws-config = { version = "1.8.10", features = ["behavior-version-latest"] }
-aws-credential-types = { version = "1.2.8", features = [
-    "hardcoded-credentials",
-] }
-aws-sdk-bedrockruntime = { version = "1.112.0", default-features = false, features = [
-    "behavior-version-latest",
-    "default-https-client",
-    "rt-tokio",
-] }
-aws-sigv4 = { version = "1.4.0", features = ["http1"] }
-aws-smithy-runtime-api = { version = "1.9.2", features = ["http-1x", "client"] }
-aws-smithy-types = { version = "1.3.4", features = ["http-body-1-x"] }
 backtrace = "0.3"
 base64 = "0.22"
 betlang = "0.1.1"
 bitflags = "2.6.0"
 block = "0.1"
 block2 = "0.6"
-brush-parser = "0.3"
 bytes = "1.0"
 cargo_metadata = "0.19"
 cargo_toml = "0.21"
 cbindgen = { version = "0.28.0", default-features = false }
 chardetng = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
-ciborium = "0.2"
 circular-buffer = "1.0"
 clap = { version = "4.4", features = ["derive", "wrap_help"] }
 clap_complete = { version = "4.4" }
@@ -441,12 +432,10 @@ core-foundation-sys = "0.8.6"
 core-graphics = "0.24"
 core-text = "21"
 core-video = { version = "0.5.2", features = ["metal"] }
-cpal = "0.17"
+cpal = { path = "vendor/cpal", version = "=0.17.3" }
 criterion = { version = "0.5", features = ["html_reports"] }
-crossbeam = "0.8.4"
 ctor = "1.0.12"
 dap-types = { git = "https://github.com/zed-industries/dap-types", rev = "1b461b310481d01e02b2603c16d7144b926339f8" }
-dashmap = "6.0"
 derive_more = { version = "2.1.1", features = [
     "add",
     "add_assign",
@@ -461,7 +450,7 @@ derive_more = { version = "2.1.1", features = [
 ] }
 dialoguer = { version = "0.12", default-features = false }
 dirs = "6.0"
-documented = "0.10"
+documented = { version = "0.10", default-features = false }
 dotenvy = "0.15.0"
 dunce = "1.0"
 ec4rs = { version = "1.2", features = ["allow-empty-values"] }
@@ -478,17 +467,14 @@ futures = "0.3.32"
 futures-concurrency = "7.7.1"
 futures-lite = "1.13"
 globset = "0.4"
-handlebars = "4.3"
 hdrhistogram = { version = "7", default-features = false }
 heapless = "0.9.2"
 heck = "0.5"
-heed = { version = "0.21.0", features = ["read-txn-no-tls"] }
 hex = "0.4.3"
 html5ever = "0.39"
 http = "1.1"
 http-body = "1.0"
 human_bytes = "0.4.1"
-idna = "1.0"
 ignore = "0.4.22"
 # image's default features minus "avif", which only adds an encoder (rav1e);
 # decoding AVIF would additionally need the non-default "avif-native" feature.
@@ -516,11 +502,8 @@ inventory = "0.3.19"
 itertools = "0.14.0"
 js-sys = "0.3"
 json_dotpath = "1.1"
-jsonschema = { version = "0.51", default-features = false }
-jsonwebtoken = "10.0"
 libc = "0.2"
 libsqlite3-sys = { version = "0.30.1", features = ["bundled"] }
-libwebrtc = "0.3.26"
 linkify = "0.10.0"
 log = { version = "0.4.16", features = ["kv_unstable_serde", "serde"] }
 lru = "0.16"
@@ -529,13 +512,10 @@ mach2 = "0.5"
 markup5ever_rcdom = "0.39"
 mermaid-rs-renderer = { version = "=0.3.1", default-features = false }
 metal = "0.33"
-mime = "0.3.17"
 moka = { version = "0.12.10", features = ["sync"] }
-nanoid = "0.4"
-nix = "0.29"
+nix = "0.30"
 notify-rust = "4"
 nucleo = "0.5"
-num-format = "0.4.4"
 objc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
@@ -577,13 +557,15 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "objc2-core-foundation",
     "std",
 ] }
-objc2-user-notifications = "0.3"
-open = "5.0.0"
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory",
+    "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse",
+    "UNNotificationTrigger", "UNUserNotificationCenter",
+] }
 ordered-float = "2.1.1"
 palette = { version = "0.7.5", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
 parse_int = "0.9"
-partial-json-fixer = "0.5.3"
 pathfinder_geometry = "0.5"
 pciid-parser = "0.8.0"
 percent-encoding = "2.3.2"
@@ -594,7 +576,6 @@ pet-fs = { git = "https://github.com/zed-industries/python-environment-tools.git
 pet-poetry = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
 pet-reporter = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
 pet-virtualenv = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
-portable-pty = "0.9.0"
 postage = { version = "0.5", features = ["futures-traits"] }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
 proc-macro2 = "1.0.93"
@@ -605,11 +586,8 @@ proptest = { git = "https://github.com/proptest-rs/proptest", rev = "3dca198a8fe
 proptest-derive = "0.8.0"
 prost = "0.14"
 prost-build = "0.14"
-prost-types = "0.14"
 protox = "0.9"
-proxyvars = "0.2"
 pulldown-cmark = { version = "0.13.0", default-features = false }
-quick-xml = "0.38"
 quote = "1.0.9"
 rand = "0.9"
 raw-window-handle = "0.6"
@@ -639,7 +617,6 @@ rustls = { version = "0.23.26", default-features = false, features = ["ring", "s
 rustls-platform-verifier = "0.7"
 
 schemars = { version = "1.0", features = ["indexmap2"] }
-seccompiler = "0.5"
 semver = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0.221", features = ["derive", "rc"] }
 serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
@@ -650,7 +627,6 @@ serde_json_lenient = { version = "0.2", features = [
 serde_path_to_error = "0.1.17"
 serde_urlencoded = "0.7"
 serde_yaml = "0.9.34"
-serde_yaml_ng = "0.10"
 sha2 = "0.10"
 shellexpand = "3.1"
 shlex = "1.3.0"
@@ -666,7 +642,7 @@ strum = { version = "0.28", features = ["derive"] }
 swash = "0.2.6"
 syn = { version = "2.0.101", features = ["full", "extra-traits", "visit-mut"] }
 sys-locale = "0.3.1"
-sysinfo = "0.37.0"
+sysinfo = { version = "0.37.0", default-features = false, features = ["system"] }
 take-until = "0.2.0"
 tempfile = "3.20.0"
 thiserror = "2.0.12"
@@ -686,7 +662,6 @@ toml_edit = { version = "0.22", default-features = false, features = [
     "parse",
     "serde",
 ] }
-tower-http = "0.4.4"
 tree-sitter = { git = "https://github.com/tree-sitter/tree-sitter", rev = "43623ec9bf0eaaf7113285c46e8a09018f181b18" }
 tracing = "0.1.40"
 tree-sitter-bash = "0.25.1"
@@ -726,8 +701,8 @@ usvg = { version = "0.46.0", default-features = false }
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 vte = { version = "0.15.0", features = ["ansi"] }
 walkdir = "2.5"
-wasm-encoder = "0.252"
-wasmparser = "0.252"
+wasm-encoder = "0.254"
+wasmparser = { version = "0.254", default-features = false, features = ["std", "component-model"] }
 wasmtime = { version = "48.0.7", default-features = false, features = [
     "anyhow",
     "async",
@@ -740,11 +715,10 @@ wasmtime = { version = "48.0.7", default-features = false, features = [
 ] }
 wasm-bindgen = "0.2.120"
 wasm-bindgen-futures = "0.4"
-wasmtime-wasi = "48.0.7"
-wax = "0.7"
+wasmtime-wasi = { version = "48.0.7", default-features = false, features = ["p2"] }
+wax = { version = "0.7", default-features = false }
 web-time = "1.1.0"
 webpki-roots = "1.0.10"
-webrtc-sys = "0.3.23"
 wgpu = "29.0.4"
 which = "8"
 windows-core = "0.61"
@@ -818,6 +792,10 @@ features = [
 ]
 
 [patch.crates-io]
+psm = { path = "vendor/psm" }
+encoding_rs = { path = "vendor/encoding_rs" }
+ipc-channel = { path = "vendor/ipc-channel" }
+cranelift-assembler-x64 = { path = "vendor/cranelift-assembler-x64" }
 # Unify `tree_sitter_language::LanguageFn` between crates.io grammar crates and
 # the git tree-sitter above; two instances of the crate would make grammar
 # constants type-incompatible with `tree_sitter::Language`.
@@ -867,6 +845,7 @@ proc-macro2 = { opt-level = 3 }
 tree-sitter = { opt-level = 3 }
 taffy = { opt-level = 3 }
 resvg = { opt-level = 3 }
+dictation = { opt-level = 2 }
 wasmtime = { opt-level = 3 }
 cranelift-codegen = { opt-level = 3 }
 wasmtime-environ = { opt-level = 3 }

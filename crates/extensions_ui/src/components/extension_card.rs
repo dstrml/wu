@@ -5,8 +5,8 @@ use extension::{ExtensionManifest, SchemaVersion};
 use extension_host::{ExtensionOperation, ExtensionStore};
 use gpui::{Anchor, ElementId, Entity, Point, SharedString, prelude::*};
 use i18n::{n, t};
-use num_format::{Locale, ToFormattedString};
 use release_channel::ReleaseChannel;
+use ui::utils::with_thousands_separators;
 use ui::{Chip, ContextMenu, PopoverMenu, Tooltip, prelude::*};
 
 type ContextMenuBuilder = Box<
@@ -631,7 +631,7 @@ impl RenderOnce for ExtensionCard {
                         .children(download_count.map(|download_count| {
                             Label::new(t!(
                                 "Downloads: {count}",
-                                count = download_count.to_formatted_string(&Locale::en)
+                                count = with_thousands_separators(download_count)
                             ))
                             .size(LabelSize::Small)
                         })),

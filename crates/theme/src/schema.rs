@@ -1,7 +1,6 @@
 #![allow(missing_docs)]
 
 use gpui::Hsla;
-use palette::FromColor;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,16 +14,23 @@ pub enum AppearanceContent {
 
 /// Parses a color string into an [`Hsla`] value.
 pub fn try_parse_color(color: &str) -> anyhow::Result<Hsla> {
-    let rgba = gpui::Rgba::try_from(color)?;
-    let rgba = palette::rgb::Srgba::from_components((rgba.r, rgba.g, rgba.b, rgba.a));
-    let hsla = palette::Hsla::from_color(rgba);
-
-    let hsla = gpui::hsla(
-        hsla.hue.into_positive_degrees() / 360.,
-        hsla.saturation,
-        hsla.lightness,
-        hsla.alpha,
-    );
-
-    Ok(hsla)
+    let gpui::Rgba { r, g, b, a } = gpui::Rgba::try_from(color)?;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let sum = max + min;
+    let delta = max - min;
+    if delta == 0.0 {
+        return Ok(gpui::hsla(0., 0., sum / 2., a));
+    }
+    let (difference, sector) = if b > r.max(g) {
+        (r - g, 4.)
+    } else if r > g {
+        (g - b, 0.)
+    } else {
+        (b - r, 2.)
+    };
+    let degrees = (difference / delta + sector) * 60.;
+    let hue = degrees - (degrees / 360.).floor() * 360.;
+    let saturation = delta / if sum > 1. { 2. - sum } else { sum };
+    Ok(gpui::hsla(hue / 360., saturation, sum / 2., a))
 }

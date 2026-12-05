@@ -1,6 +1,8 @@
 mod capture;
 mod model;
 mod resample;
+mod speech_features;
+mod speech_model;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use capture::{Capture, CapturedAudio, Recording};

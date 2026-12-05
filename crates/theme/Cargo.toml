@@ -22,7 +22,6 @@ collections.workspace = true
 gpui.workspace = true
 log.workspace = true
 syntax_theme.workspace = true
-palette = { workspace = true, default-features = false, features = ["std"] }
 parking_lot.workspace = true
 refineable.workspace = true
 schemars = { workspace = true, features = ["indexmap2"] }
@@ -34,5 +33,6 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+palette.workspace = true
 assets.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

@@ -8,16 +8,30 @@ license = "GPL-3.0-or-later"
 [lints]
 workspace = true
 
+[features]
+default = ["full"]
+full = [
+    "dep:collections",
+    "dep:futures",
+    "dep:log",
+    "dep:parking_lot",
+    "dep:pollster",
+    "dep:sqlformat",
+    "dep:thread_local",
+    "dep:util",
+    "dep:uuid",
+]
+
 [dependencies]
 anyhow.workspace = true
-collections.workspace = true
-futures.workspace = true
+collections = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 indoc.workspace = true
 libsqlite3-sys.workspace = true
-log.workspace = true
-parking_lot.workspace = true
-pollster.workspace = true
-sqlformat.workspace = true
-thread_local = "1.1.4"
-util.workspace = true
-uuid.workspace = true
+log = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
+pollster = { workspace = true, optional = true }
+sqlformat = { workspace = true, optional = true }
+thread_local = { version = "1.1.4", optional = true }
+util = { workspace = true, optional = true }
+uuid = { workspace = true, optional = true }

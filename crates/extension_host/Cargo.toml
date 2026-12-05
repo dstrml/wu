@@ -50,7 +50,6 @@ toml.workspace = true
 tracing.workspace = true
 url.workspace = true
 util.workspace = true
-wasmparser.workspace = true
 wasmtime-wasi.workspace = true
 wasmtime.workspace = true
 ztracing.workspace = true

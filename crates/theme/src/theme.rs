@@ -311,9 +311,7 @@ impl Theme {
 
 /// Deserializes an icon theme from the given bytes.
 pub fn deserialize_icon_theme(bytes: &[u8]) -> anyhow::Result<IconThemeFamilyContent> {
-    let icon_theme_family: IconThemeFamilyContent = serde_json_lenient::from_slice(bytes)?;
-
-    Ok(icon_theme_family)
+    Ok(serde_json_lenient::from_slice(bytes)?)
 }
 
 /// The active theme.

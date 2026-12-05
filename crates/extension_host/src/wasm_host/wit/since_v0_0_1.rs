@@ -28,14 +28,7 @@ wasmtime::component::bindgen!({
 
 pub type ExtensionWorktree = Arc<dyn WorktreeDelegate>;
 
-pub fn linker(executor: &BackgroundExecutor) -> &'static Linker<WasmState> {
-    static LINKER: OnceLock<Linker<WasmState>> = OnceLock::new();
-    LINKER.get_or_init(|| {
-        super::new_linker(executor, |linker| {
-            Extension::add_to_linker::<_, WasmState>(linker, |s| s)
-        })
-    })
-}
+extension_linker!();
 
 impl From<DownloadedFileType> for latest::DownloadedFileType {
     fn from(value: DownloadedFileType) -> Self {
@@ -57,15 +50,7 @@ impl From<since_v0_0_4::LanguageServerConfig> for LanguageServerConfig {
     }
 }
 
-impl From<Command> for latest::Command {
-    fn from(value: Command) -> Self {
-        Self {
-            command: value.command,
-            args: value.args,
-            env: value.env,
-        }
-    }
-}
+convert_command!();
 
 impl HostWorktree for WasmState {
     async fn read_text_file(

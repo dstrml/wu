@@ -74,3 +74,19 @@ pub fn capitalize(str: &str) -> String {
         Some(first_char) => first_char.to_uppercase().collect::<String>() + chars.as_str(),
     }
 }
+
+pub fn with_thousands_separators(value: u64) -> String {
+    let mut buffer = itoa::Buffer::new();
+    let digits = buffer.format(value);
+    let separators = (digits.len() - 1) / 3;
+    let (first, mut rest) = digits.split_at(digits.len() - 3 * separators);
+    let mut result = String::with_capacity(digits.len() + separators);
+    result.push_str(first);
+    while !rest.is_empty() {
+        let (group, tail) = rest.split_at(3);
+        result.push(',');
+        result.push_str(group);
+        rest = tail;
+    }
+    result
+}
