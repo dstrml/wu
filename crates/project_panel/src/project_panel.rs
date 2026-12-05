@@ -5137,12 +5137,12 @@ impl ProjectPanel {
         if self.state.edit_state.is_some() {
             return;
         }
+        if self.rendered_entries_len > 0 {
+            return;
+        }
         {
             let scroll = self.scroll_handle.0.borrow();
-            if scroll
-                .last_item_size
-                .is_some_and(|size| size.contents.height > Pixels::ZERO)
-                || scroll.base_handle.offset().y != Pixels::ZERO
+            if scroll.base_handle.offset().y != Pixels::ZERO
                 || scroll.deferred_scroll_to_item.is_some()
             {
                 return;
@@ -5180,6 +5180,7 @@ impl ProjectPanel {
             return;
         }
         let row_count = (row_count as usize).saturating_add(1);
+        let mut loads = Vec::new();
         for (worktree_id, entry) in self
             .state
             .visible_entries
@@ -5199,9 +5200,18 @@ impl ProjectPanel {
                 .is_some_and(|entries| entries.binary_search(&entry.id).is_ok());
             let (chevron, icon) = Self::entry_icons(entry, is_expanded, cx);
             for path in chevron.into_iter().chain(icon) {
-                Icon::from_path(path).preload(window, cx);
+                loads.extend(Icon::from_path(path).preload(window, cx));
             }
         }
+        if loads.is_empty() {
+            return;
+        }
+        // A preload uses up the asset's own redraw request, so redraw once the images are ready.
+        cx.spawn(async move |this, cx| {
+            futures::future::join_all(loads).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
     }
 
     fn expand_entry(

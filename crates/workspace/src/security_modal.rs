@@ -545,7 +545,7 @@ fn validate_trust_scope(
             } else {
                 path_style
                     .join_path_preserving_components(home_dir, rest)
-                    .map_err(|error| SharedString::from(error.to_string()))?
+                    .map_err(|_| t!("Enter an absolute folder path"))?
             }
         }
         _ => PathBuf::from(trimmed),

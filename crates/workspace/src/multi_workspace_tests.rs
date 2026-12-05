@@ -757,6 +757,46 @@ async fn test_remove_project_group_opens_unloaded_local_neighbor(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn test_remove_project_group_removes_unloaded_group(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/project-a", json!({})).await;
+    fs.insert_tree("/project-b", json!({})).await;
+    cx.update(|cx| <dyn Fs>::set_global(fs.clone(), cx));
+
+    let project_a = Project::test(fs.clone(), ["/project-a".as_ref()], cx).await;
+    let project_b = Project::test(fs, ["/project-b".as_ref()], cx).await;
+    let key_a = project_a.read_with(cx, |project, cx| project.project_group_key(cx));
+    let key_b = project_b.read_with(cx, |project, cx| project.project_group_key(cx));
+    let (multi_workspace, cx) = setup_multi_workspace(&[project_a], cx);
+
+    multi_workspace.update(cx, |multi_workspace, _cx| {
+        multi_workspace.test_add_project_group(ProjectGroup {
+            key: key_b.clone(),
+            workspaces: Vec::new(),
+            expanded: true,
+        });
+    });
+
+    multi_workspace
+        .update_in(cx, |multi_workspace, window, cx| {
+            multi_workspace.remove_project_group(&key_b, window, cx)
+        })
+        .await
+        .expect("removing an unloaded project group should succeed");
+
+    multi_workspace.read_with(cx, |multi_workspace, cx| {
+        let keys = multi_workspace.project_group_keys();
+        assert!(!keys.contains(&key_b));
+        assert!(keys.contains(&key_a));
+        assert_eq!(
+            multi_workspace.workspace().read(cx).project_group_key(cx),
+            key_a
+        );
+    });
+}
+
+#[gpui::test]
 async fn test_remove_project_group_replaces_active_workspace(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());

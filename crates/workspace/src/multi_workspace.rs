@@ -576,9 +576,19 @@ impl MultiWorkspace {
 
         let workspaces = self.workspaces_for_project_group(group_key, cx);
 
-        let task = self.remove(workspaces, RemovalIntent::CloseProject, window, cx);
+        if workspaces.is_empty() {
+            self.project_groups.retain(|group| group.key != *group_key);
+            cx.emit(MultiWorkspaceEvent::ProjectGroupsChanged);
+            return Task::ready(Ok(false));
+        }
 
-        task
+        self.remove_workspaces(
+            workspaces,
+            RemovalIntent::CloseProject,
+            Some(group_key.clone()),
+            window,
+            cx,
+        )
     }
 
     /// Returns the nearest retained workspace outside the project group at
@@ -1348,6 +1358,17 @@ impl MultiWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
+        self.remove_workspaces(workspaces, intent, None, window, cx)
+    }
+
+    fn remove_workspaces(
+        &mut self,
+        workspaces: impl IntoIterator<Item = Entity<Workspace>>,
+        intent: RemovalIntent,
+        group_to_remove: Option<ProjectGroupKey>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
         let workspaces: Vec<_> = workspaces.into_iter().collect();
 
         if workspaces.is_empty() {
@@ -1397,14 +1418,8 @@ impl MultiWorkspace {
                 let mut removed_any = false;
                 let displayed_workspace = this.workspace().clone();
 
-                if intent == RemovalIntent::CloseProject {
-                    let workspace_to_delete_keys = workspaces
-                        .iter()
-                        .map(|workspace| workspace.read(cx).project_group_key(cx))
-                        .collect::<Vec<_>>();
-
-                    this.project_groups
-                        .retain(|group| !workspace_to_delete_keys.contains(&group.key));
+                if let Some(group_key) = &group_to_remove {
+                    this.project_groups.retain(|group| group.key != *group_key);
                     cx.emit(MultiWorkspaceEvent::ProjectGroupsChanged);
                 }
 

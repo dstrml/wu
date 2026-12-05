@@ -713,10 +713,6 @@ struct PathRegistrationState {
 struct WatchPaths(HashMap<WatchKey, PathRegistrationState>);
 
 impl WatchPaths {
-    fn contains(&self, key: &WatchKey) -> bool {
-        self.0.contains_key(key)
-    }
-
     fn get_mut(&mut self, key: &WatchKey) -> Option<&mut PathRegistrationState> {
         self.0.get_mut(key)
     }
@@ -868,6 +864,8 @@ pub struct GlobalWatcher {
     // two mutexes because calling watcher.add triggers watcher.event, which needs watchers.
     native_watcher: Mutex<Option<Box<dyn WatchBackend>>>,
     poll_watcher: Mutex<Option<Box<dyn WatchBackend>>>,
+    // Never take this while holding the state lock.
+    rewatch_lock: Mutex<()>,
     event_tx: async_channel::Sender<DispatchEvent>,
 }
 
@@ -883,34 +881,47 @@ impl GlobalWatcher {
         let path = SanitizedPath::from_arc(path);
         let key = WatchKey::for_registration(&path, case_insensitive);
         let mut state = self.state.lock();
-        let (path_already_covered, path_already_registered) = {
+        let path_already_covered = loop {
             let registrations_for_mode = state.path_registrations(mode);
-            (
-                registrations_for_mode.covered_by_recursive_ancestor(&path, mode),
-                registrations_for_mode.contains(&key),
-            )
-        };
+            let path_already_covered =
+                registrations_for_mode.covered_by_recursive_ancestor(&path, mode);
+            let stale = registrations_for_mode
+                .get_mut(&key)
+                .map(|registration| registration.stale);
 
-        if path_already_registered {
-            drop(state);
-            self.rewatch_if_stale(&path, &key, mode)?;
-            state = self.state.lock();
-        } else if !path_already_covered {
-            if mode == WatcherMode::Native && state.is_native_watch_limit_cooldown_active() {
-                return Ok(None);
-            }
-
-            drop(state);
-            match self.watch(path.as_path(), mode) {
-                Ok(()) => {}
-                Err(error) if mode == WatcherMode::Native && is_max_files_watch_error(&error) => {
-                    self.start_native_watch_limit_cooldown(path.as_path());
-                    return Ok(None);
+            match stale {
+                Some(false) => break path_already_covered,
+                Some(true) => {
+                    drop(state);
+                    self.rewatch_if_stale(&path, &key, mode)?;
+                    state = self.state.lock();
                 }
-                Err(error) => return Err(error),
+                None => {
+                    if !path_already_covered {
+                        if mode == WatcherMode::Native
+                            && state.is_native_watch_limit_cooldown_active()
+                        {
+                            return Ok(None);
+                        }
+
+                        drop(state);
+                        match self.watch(path.as_path(), mode) {
+                            Ok(()) => {}
+                            Err(error)
+                                if mode == WatcherMode::Native
+                                    && is_max_files_watch_error(&error) =>
+                            {
+                                self.start_native_watch_limit_cooldown(path.as_path());
+                                return Ok(None);
+                            }
+                            Err(error) => return Err(error),
+                        }
+                        state = self.state.lock();
+                    }
+                    break path_already_covered;
+                }
             }
-            state = self.state.lock();
-        }
+        };
 
         let id = state.last_registration;
         state.last_registration = WatcherRegistrationId(id.0 + 1);
@@ -941,6 +952,7 @@ impl GlobalWatcher {
         key: &WatchKey,
         mode: WatcherMode,
     ) -> anyhow::Result<()> {
+        let _rewatch = self.rewatch_lock.lock();
         {
             let mut state = self.state.lock();
             let Some(path_state) = state.path_registrations(mode).get_mut(key) else {
@@ -1217,6 +1229,7 @@ fn global_watcher() -> &'static GlobalWatcher {
             })
             .expect("failed to spawn fs watcher dispatch thread");
         GlobalWatcher {
+            rewatch_lock: Mutex::new(()),
             state: Mutex::new(WatcherState {
                 watchers: Default::default(),
                 native_path_registrations: Default::default(),
@@ -1297,6 +1310,7 @@ mod tests {
         // sent on this channel; the receiver can just be dropped.
         let (event_tx, _event_rx) = async_channel::unbounded();
         GlobalWatcher {
+            rewatch_lock: Mutex::new(()),
             state: Mutex::new(WatcherState {
                 watchers: Default::default(),
                 native_path_registrations: Default::default(),
