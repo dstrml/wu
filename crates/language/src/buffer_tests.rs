@@ -293,6 +293,7 @@ async fn test_language_for_file_with_custom_file_types(cx: &mut TestAppContext) 
                     "Dockerfile".into(),
                     vec!["Dockerfile".into(), "Dockerfile.*".into()].into(),
                 ),
+                ("SSH Config".into(), vec!["**/.ssh/config".into()].into()),
             ]);
         })
     });
@@ -341,6 +342,19 @@ async fn test_language_for_file_with_custom_file_types(cx: &mut TestAppContext) 
             name: "Dockerfile".into(),
             matcher: (LanguageMatcher {
                 path_suffixes: vec!["Dockerfile".to_string()],
+                ..Default::default()
+            })
+            .into(),
+            ..Default::default()
+        },
+        LanguageConfig {
+            name: "SSH Config".into(),
+            ..Default::default()
+        },
+        LanguageConfig {
+            name: "INI".into(),
+            matcher: (LanguageMatcher {
+                path_suffixes: vec!["config".into()],
                 ..Default::default()
             })
             .into(),
@@ -396,6 +410,11 @@ async fn test_language_for_file_with_custom_file_types(cx: &mut TestAppContext) 
         .read(|cx| languages.language_for_file(&file("Dockerfile.dev"), None, cx))
         .unwrap();
     assert_eq!(language_name(language), "Dockerfile");
+
+    let language = cx
+        .read(|cx| languages.language_for_file(&local_file("/root/.ssh", "config"), None, cx))
+        .unwrap();
+    assert_eq!(language_name(language), "SSH Config");
 }
 
 #[gpui::test]
@@ -559,6 +578,14 @@ fn file(path: &str) -> Arc<dyn File> {
         path: Arc::from(rel_path(path)),
         root_name: "zed".into(),
         local_root: None,
+    })
+}
+
+fn local_file(local_root: &str, root_name: &str) -> Arc<dyn File> {
+    Arc::new(TestFile {
+        path: Arc::from(rel_path("")),
+        root_name: root_name.into(),
+        local_root: Some(PathBuf::from(local_root)),
     })
 }
 
@@ -3484,6 +3511,78 @@ fn test_language_scope_at_with_rust(cx: &mut App) {
         assert_eq!(
             string_config.brackets().map(|e| e.1).collect::<Vec<_>>(),
             &[true, false]
+        );
+
+        buffer
+    });
+}
+
+#[gpui::test]
+fn test_language_scope_at_end_of_buffer(cx: &mut App) {
+    init_settings(cx, |_| {});
+
+    let make_language = || {
+        Language::new(
+            LanguageConfig {
+                name: "C".into(),
+                brackets: BracketPairConfig {
+                    pairs: vec![
+                        BracketPair {
+                            start: "{".into(),
+                            end: "}".into(),
+                            close: true,
+                            surround: true,
+                            newline: false,
+                        },
+                        BracketPair {
+                            start: "'".into(),
+                            end: "'".into(),
+                            close: true,
+                            surround: true,
+                            newline: false,
+                        },
+                    ],
+                    disabled_scopes_by_bracket_ix: vec![
+                        Vec::new(),
+                        vec!["string".into(), "comment".into()],
+                    ],
+                },
+                ..Default::default()
+            },
+            Some(tree_sitter_c::LANGUAGE.into()),
+        )
+        .with_override_query(
+            r#"
+                (comment) @comment.inclusive
+                [(string_literal) (char_literal)] @string
+            "#,
+        )
+        .unwrap()
+    };
+
+    cx.new(|cx| {
+        let text = "// it ''";
+        let buffer = Buffer::local(text, cx).with_language(Arc::new(make_language()), cx);
+        let snapshot = buffer.snapshot();
+
+        let eof_config = snapshot.language_scope_at(text.len()).unwrap();
+        assert_eq!(
+            eof_config.brackets().map(|e| e.1).collect::<Vec<_>>(),
+            &[true, false]
+        );
+
+        buffer
+    });
+
+    cx.new(|cx| {
+        let text = "// it ''\n";
+        let buffer = Buffer::local(text, cx).with_language(Arc::new(make_language()), cx);
+        let snapshot = buffer.snapshot();
+
+        let eof_config = snapshot.language_scope_at(text.len()).unwrap();
+        assert_eq!(
+            eof_config.brackets().map(|e| e.1).collect::<Vec<_>>(),
+            &[true, true]
         );
 
         buffer

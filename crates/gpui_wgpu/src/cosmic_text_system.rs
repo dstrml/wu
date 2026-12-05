@@ -349,10 +349,10 @@ impl CosmicTextSystemState {
                 "Segoe Fluent Icons",
             ];
 
+            // Only rules a face out as a primary font; fallback needs faces without Latin glyphs.
             if font.as_swash().charmap().map('m') == 0
                 && !allowed_bad_font_names.contains(&postscript_name.as_str())
             {
-                self.font_system.db_mut().remove_face(font.id());
                 continue;
             };
 

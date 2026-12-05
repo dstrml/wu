@@ -395,9 +395,9 @@ impl SearchQuery {
         }
     }
 
-    pub async fn detect(
+    pub async fn detect<R: Read + Send>(
         &self,
-        mut reader: BufReader<Box<dyn Read + Send + Sync>>,
+        mut reader: BufReader<R>,
     ) -> Result<Option<MatchPositionHint>> {
         let query_str = self.as_str();
         if query_str.is_empty() {

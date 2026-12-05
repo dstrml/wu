@@ -13,6 +13,18 @@ pub enum TruncateFrom {
     Middle,
 }
 
+/// Controls how soft-wrapped continuation lines are indented.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IndentAdjustment {
+    /// No indent - continuation lines start at column 0.
+    NoIndent,
+    /// Match the original line's leading whitespace.
+    #[default]
+    SameIndent,
+    /// Add N extra columns of indent (in space-character widths).
+    ExtraColumns(u32),
+}
+
 /// The GPUI line wrapper, used to wrap lines of text to a given width.
 pub struct LineWrapper {
     text_system: Arc<TextSystem>,
@@ -41,10 +53,11 @@ impl LineWrapper {
         &'a mut self,
         fragments: &'a [LineFragment],
         wrap_width: Pixels,
+        indent_adjustment: IndentAdjustment,
     ) -> impl Iterator<Item = Boundary> + 'a {
         let mut width = px(0.);
         let mut first_non_whitespace_ix = None;
-        let mut indent = None;
+        let mut base_indent = None;
         let mut last_candidate_ix = 0;
         let mut last_candidate_width = px(0.);
         let mut last_wrap_ix = 0;
@@ -109,27 +122,59 @@ impl LineWrapper {
 
                 width += item_width;
                 if width > wrap_width && ix > last_wrap_ix {
-                    if let (None, Some(first_non_whitespace_ix)) = (indent, first_non_whitespace_ix)
-                    {
-                        indent = Some(
-                            Self::MAX_INDENT.min((first_non_whitespace_ix - last_wrap_ix) as u32),
-                        );
+                    let wrap_at_candidate =
+                        last_candidate_ix > 0 && width - last_candidate_width <= wrap_width;
+
+                    let carried_width = if wrap_at_candidate {
+                        width - last_candidate_width
+                    } else {
+                        item_width
+                    };
+
+                    // Stays None while only leading whitespace has wrapped, so those rows get no extra indent.
+                    if base_indent.is_none() {
+                        if let Some(first_non_whitespace_ix) = first_non_whitespace_ix {
+                            base_indent =
+                                Some(Self::MAX_INDENT.min(
+                                    first_non_whitespace_ix.saturating_sub(last_wrap_ix) as u32,
+                                ));
+                        }
                     }
 
-                    if last_candidate_ix > 0 {
+                    let next_indent = match indent_adjustment {
+                        IndentAdjustment::NoIndent => 0,
+                        IndentAdjustment::SameIndent => base_indent.unwrap_or(0),
+                        IndentAdjustment::ExtraColumns(extra) => {
+                            if let Some(base_indent) = base_indent {
+                                let candidate = base_indent.saturating_add(extra);
+                                let candidate_indent_width =
+                                    self.width_for_char(' ') * candidate as f32;
+                                // Leave room for the carried suffix, or at least one full-width character.
+                                let min_headroom =
+                                    carried_width.max(self.width_for_char(' ') * 2.0);
+                                if candidate_indent_width + min_headroom > wrap_width {
+                                    0
+                                } else {
+                                    Self::MAX_INDENT.min(candidate)
+                                }
+                            } else {
+                                0
+                            }
+                        }
+                    };
+
+                    if wrap_at_candidate {
                         last_wrap_ix = last_candidate_ix;
                         width -= last_candidate_width;
-                        last_candidate_ix = 0;
                     } else {
                         last_wrap_ix = ix;
                         width = item_width;
                     }
+                    last_candidate_ix = 0;
 
-                    if let Some(indent) = indent {
-                        width += self.width_for_char(' ') * indent as f32;
-                    }
+                    width += self.width_for_char(' ') * next_indent as f32;
 
-                    return Some(Boundary::new(last_wrap_ix, indent.unwrap_or(0)));
+                    return Some(Boundary::new(last_wrap_ix, next_indent));
                 }
 
                 prev_c = new_prev_c;
@@ -754,7 +799,11 @@ mod tests {
 
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("aa bbb cccc ddddd eeee")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("aa bbb cccc ddddd eeee")],
+                    px(72.),
+                    IndentAdjustment::default()
+                )
                 .collect::<Vec<_>>(),
             &[
                 Boundary::new(7, 0),
@@ -764,7 +813,11 @@ mod tests {
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("aaa aaaaaaaaaaaaaaaaaa")], px(72.0))
+                .wrap_line(
+                    &[LineFragment::text("aaa aaaaaaaaaaaaaaaaaa")],
+                    px(72.0),
+                    IndentAdjustment::default()
+                )
                 .collect::<Vec<_>>(),
             &[
                 Boundary::new(4, 0),
@@ -774,7 +827,11 @@ mod tests {
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("     aaaaaaa")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("     aaaaaaa")],
+                    px(72.),
+                    IndentAdjustment::default()
+                )
                 .collect::<Vec<_>>(),
             &[
                 Boundary::new(7, 5),
@@ -786,7 +843,8 @@ mod tests {
             wrapper
                 .wrap_line(
                     &[LineFragment::text("                            ")],
-                    px(72.)
+                    px(72.),
+                    IndentAdjustment::default()
                 )
                 .collect::<Vec<_>>(),
             &[
@@ -797,7 +855,11 @@ mod tests {
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("          aaaaaaaaaaaaaa")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("          aaaaaaaaaaaaaa")],
+                    px(72.),
+                    IndentAdjustment::default()
+                )
                 .collect::<Vec<_>>(),
             &[
                 Boundary::new(7, 0),
@@ -815,7 +877,8 @@ mod tests {
                         LineFragment::text("aa bbb "),
                         LineFragment::text("cccc ddddd eeee")
                     ],
-                    px(72.)
+                    px(72.),
+                    IndentAdjustment::default()
                 )
                 .collect::<Vec<_>>(),
             &[
@@ -836,7 +899,8 @@ mod tests {
                         LineFragment::element(px(30.), 1),
                         LineFragment::text(" cccc")
                     ],
-                    px(72.)
+                    px(72.),
+                    IndentAdjustment::default()
                 )
                 .collect::<Vec<_>>(),
             &[
@@ -854,7 +918,8 @@ mod tests {
                         LineFragment::element(px(50.), 1),
                         LineFragment::text(" aaaa bbbb cccc dddd")
                     ],
-                    px(72.)
+                    px(72.),
+                    IndentAdjustment::default()
                 )
                 .collect::<Vec<_>>(),
             &[
@@ -874,7 +939,8 @@ mod tests {
                         LineFragment::element(px(100.), 1),
                         LineFragment::text(" more text")
                     ],
-                    px(72.)
+                    px(72.),
+                    IndentAdjustment::default()
                 )
                 .collect::<Vec<_>>(),
             &[
@@ -890,7 +956,8 @@ mod tests {
             wrapper
                 .wrap_line(
                     &[LineFragment::text("a\u{202F}b\u{00A0}c\u{2011}d e")],
-                    px(72.0)
+                    px(72.0),
+                    IndentAdjustment::default()
                 )
                 .collect::<Vec<_>>(),
             &[Boundary::new(12, 0),], // special chars above take up 3, 2 and 3 bytes, so boundary ends up at 12
@@ -903,25 +970,41 @@ mod tests {
 
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("aaa aa.\"")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("aaa aa.\"")],
+                    px(72.),
+                    IndentAdjustment::default(),
+                )
                 .collect::<Vec<_>>(),
             &[Boundary::new(4, 0)],
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("aaa aaa!")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("aaa aaa!")],
+                    px(72.),
+                    IndentAdjustment::default(),
+                )
                 .collect::<Vec<_>>(),
             &[Boundary::new(4, 0)],
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("aaa (aa)")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("aaa (aa)")],
+                    px(72.),
+                    IndentAdjustment::default(),
+                )
                 .collect::<Vec<_>>(),
             &[Boundary::new(4, 0)],
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("aaaa bbb \"cc\"")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("aaaa bbb \"cc\"")],
+                    px(72.),
+                    IndentAdjustment::default(),
+                )
                 .collect::<Vec<_>>(),
             &[Boundary::new(5, 0), Boundary::new(9, 0)],
         );
@@ -933,19 +1016,31 @@ mod tests {
 
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("你好世界你好世界")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("你好世界你好世界")],
+                    px(72.),
+                    IndentAdjustment::default(),
+                )
                 .collect::<Vec<_>>(),
             &[Boundary::new(21, 0)],
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("你好世界你好世，界")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("你好世界你好世，界")],
+                    px(72.),
+                    IndentAdjustment::default(),
+                )
                 .collect::<Vec<_>>(),
             &[Boundary::new(18, 0)],
         );
         assert_eq!(
             wrapper
-                .wrap_line(&[LineFragment::text("你好世界你好（世界")], px(72.))
+                .wrap_line(
+                    &[LineFragment::text("你好世界你好（世界")],
+                    px(72.),
+                    IndentAdjustment::default(),
+                )
                 .collect::<Vec<_>>(),
             &[Boundary::new(18, 0)],
         );
@@ -1381,7 +1476,11 @@ mod tests {
 
         // The truncated text, when wrapped, must fit within max_lines lines.
         let wrap_count = wrapper
-            .wrap_line(&[LineFragment::text(&truncated)], wrap_width)
+            .wrap_line(
+                &[LineFragment::text(&truncated)],
+                wrap_width,
+                IndentAdjustment::default(),
+            )
             .count();
 
         assert!(
@@ -1446,7 +1545,11 @@ mod tests {
         );
 
         let wrap_count = wrapper
-            .wrap_line(&[LineFragment::text(&truncated)], wrap_width)
+            .wrap_line(
+                &[LineFragment::text(&truncated)],
+                wrap_width,
+                IndentAdjustment::default(),
+            )
             .count();
 
         assert!(
@@ -1669,6 +1772,166 @@ mod tests {
             text,
             "Text that fits exactly should not be modified: '{}'",
             result
+        );
+    }
+
+    #[test]
+    fn test_extra_columns_overflow_guard() {
+        let mut wrapper = build_wrapper();
+        let space_width = wrapper.width_for_char(' ');
+
+        let text = "      ab cd ef gh";
+        let wrap_width = space_width * 10.0;
+
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text(text)],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(8),
+                )
+                .collect::<Vec<_>>(),
+            &[Boundary::new(9, 0)]
+        );
+
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text(text)],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(2),
+                )
+                .collect::<Vec<_>>(),
+            &[
+                Boundary::new(9, 8),
+                Boundary::new(11, 8),
+                Boundary::new(13, 8),
+                Boundary::new(15, 8),
+            ]
+        );
+
+        let full_width_text = " 🦀🦀🦀🦀🦀🦀🦀🦀";
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text(full_width_text)],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(8),
+                )
+                .collect::<Vec<_>>(),
+            &[Boundary::new(17, 0)]
+        );
+
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text("a abcdefghi")],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(1),
+                )
+                .collect::<Vec<_>>(),
+            &[Boundary::new(2, 1)]
+        );
+
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text("a abcdefghi")],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(2),
+                )
+                .collect::<Vec<_>>(),
+            &[Boundary::new(2, 0)]
+        );
+
+        let carried_text = "a abcdefghij";
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text(carried_text)],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(8),
+                )
+                .collect::<Vec<_>>(),
+            &[Boundary::new(2, 0)]
+        );
+
+        let element_fragments = [
+            LineFragment::text("abcdefghijk "),
+            LineFragment::element(space_width * 8.0, 1),
+            LineFragment::text("z 12"),
+        ];
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &element_fragments,
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(8),
+                )
+                .collect::<Vec<_>>(),
+            &[
+                Boundary::new(10, 8),
+                Boundary::new(12, 0),
+                Boundary::new(15, 8),
+            ]
+        );
+
+        let spaces = "                    "; // 20 spaces
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text(spaces)],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(8),
+                )
+                .collect::<Vec<_>>(),
+            &[Boundary::new(10, 0)]
+        );
+
+        let multiline_indent_text = "              ab cd ef gh";
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text(multiline_indent_text)],
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(2),
+                )
+                .collect::<Vec<_>>(),
+            &[
+                Boundary::new(10, 0),
+                Boundary::new(20, 6),
+                Boundary::new(23, 6),
+            ]
+        );
+
+        let oversized_suffix_fragments = [
+            LineFragment::text("aaaaaaaaaaaaaaaaaaa a"),
+            LineFragment::element(space_width * 10.0, 1),
+        ];
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &oversized_suffix_fragments,
+                    wrap_width,
+                    IndentAdjustment::ExtraColumns(2),
+                )
+                .collect::<Vec<_>>(),
+            &[
+                Boundary::new(10, 2),
+                Boundary::new(18, 2),
+                Boundary::new(21, 0),
+            ]
+        );
+
+        assert_eq!(
+            wrapper
+                .wrap_line(
+                    &[LineFragment::text("  aaaaaaaa")],
+                    space_width * 4.0,
+                    IndentAdjustment::ExtraColumns(u32::MAX),
+                )
+                .collect::<Vec<_>>(),
+            &[Boundary::new(4, 0), Boundary::new(8, 0)]
         );
     }
 }

@@ -1,5 +1,6 @@
 {
   "A-Z, then Count": "先按字母，再按数量",
+  "Cannot preview JSONL line {line}: expected a JSON object": "无法预览 JSONL 第 {line} 行：应为 JSON 对象",
   "Center": "居中",
   "Choose how filter values are sorted in the filter menu": "选择筛选菜单中筛选值的排序方式",
   "Choose vertical text alignment within cells": "选择单元格内文本的垂直对齐方式",
@@ -14,6 +15,7 @@
   "No data to display": "没有可显示的数据",
   "No filters applied. Click to add filters": "未应用筛选。点击添加筛选",
   "Not sorted. Click to sort A-Z": "未排序。点击按 A-Z 排序",
+  "Preview requires a single file": "预览只支持单个文件",
   "Preview {name}": "预览 {name}",
   "Right click to copy column name": "右键点击可复制列名",
   "Right click to copy content": "右键点击可复制内容",

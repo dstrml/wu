@@ -523,6 +523,7 @@ fn init_renderers(cx: &mut App) {
         .add_dropdown_renderer::<settings::CurrentLineHighlight>()
         .add_dropdown_renderer::<settings::ShowWhitespaceSetting>()
         .add_dropdown_renderer::<settings::SoftWrap>()
+        .add_dropdown_renderer::<settings::SoftWrapIndent>()
         .add_dropdown_renderer::<settings::AutoIndentMode>()
         .add_dropdown_renderer::<settings::ScrollBeyondLastLine>()
         .add_dropdown_renderer::<settings::SnippetSortOrder>()

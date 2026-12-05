@@ -170,6 +170,8 @@
     "font_family": null,
     // The font family for code blocks in the markdown preview. Falls back to the editor font family if unset.
     "code_font_family": null,
+    // The font weight for headings in the markdown preview, in CSS units from 100 to 900.
+    "heading_font_weight": 600,
     // Whether to automatically open Markdown files in the preview.
     "open_markdown_files_in_preview": false,
     // Whether to limit the width of the rendered markdown content. When
@@ -1321,6 +1323,11 @@
     //   * "indexed": Use only the files Wu had indexed
     //   * "smart": Be smart and search for ignored when called from a gitignored worktree
     "include_ignored": "smart",
+    // Whether to pre-fill the file finder's query with the text selected in the
+    // focused item (e.g. an editor or a terminal) when it is opened.
+    //
+    // Default: true
+    "prefill_query_from_selection": true,
   },
   // Whether or not to remove any trailing whitespace from lines of a buffer
   // before saving it.
@@ -1395,6 +1402,12 @@
   // 3. Soft wrap lines at the preferred line length or the editor width (whichever is smaller).
   //      "soft_wrap": "bounded",
   "soft_wrap": "none",
+  // How to indent soft-wrapped continuation lines.
+  //   "none"      - start at column 0
+  //   "same"      - match original line's indentation (default)
+  //   "extra_one" - same + 1 indent level
+  //   "extra_two" - same + 2 indent levels
+  "soft_wrap_indent": "same",
   // The column at which to soft-wrap lines, for buffers where soft-wrap
   // is enabled.
   "preferred_line_length": 80,
@@ -1940,7 +1953,7 @@
       "tsconfig*.json",
     ],
     "Markdown": [".rules", ".cursorrules", ".windsurfrules", ".clinerules"],
-    "Shell Script": [".env.*"],
+    "Env": [".env.*"],
   },
   // Settings for which version of Node.js and NPM to use when installing
   // language servers and Copilot.
@@ -1965,6 +1978,8 @@
   "auto_install_extensions": {
     "html": true,
   },
+  // Whether to suggest installing extensions based on the files you open.
+  "suggest_extensions": true,
   // The capabilities granted to extensions.
   //
   // This list can be customized to restrict what extensions are able to do.
@@ -2240,6 +2255,9 @@
       "prettier": {
         "allowed": true,
       },
+    },
+    "Typst": {
+      "allow_rewrap": "anywhere",
     },
     "SystemVerilog": {
       "language_servers": ["slang", "!verible", "!veridian", "!svls", "..."],

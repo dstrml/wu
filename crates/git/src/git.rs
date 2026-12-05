@@ -149,6 +149,8 @@ actions!(
         CopyBranchName,
         /// Re-reads the git status of every repository in the project.
         Refresh,
+        /// Creates a tag at HEAD.
+        CreateTagAtHead,
     ]
 );
 

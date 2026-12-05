@@ -116,6 +116,11 @@ pub fn init(languages: Arc<LanguageRegistry>, fs: Arc<dyn Fs>, node: NodeRuntime
             ..Default::default()
         },
         LanguageInfo {
+            name: "env",
+            adapters: vec![],
+            ..Default::default()
+        },
+        LanguageInfo {
             name: "go",
             adapters: vec![go_lsp_adapter.clone()],
             context: Some(go_context_provider.clone()),
@@ -354,8 +359,8 @@ fn register_language(
 ) {
     let config = load_config(name);
     if let Some(rules) = &semantic_token_rules {
-        SettingsStore::update_global(cx, |store, cx| {
-            store.set_language_semantic_token_rules(config.name.0.clone(), rules.clone(), cx);
+        SettingsStore::update_global(cx, |store, _| {
+            store.set_language_semantic_token_rules(config.name.0.clone(), rules.clone());
         });
     }
     for adapter in adapters {
@@ -402,9 +407,12 @@ fn load_config(name: &str) -> LanguageConfig {
 
 #[cfg(test)]
 mod tests {
-    use gpui::Hsla;
-    use language::Rope;
+    use gpui::{App, Hsla};
+    use language::{File, LanguageRegistry, Rope, TestFile};
+    use settings::SettingsStore;
+    use std::sync::Arc;
     use theme::SyntaxTheme;
+    use util::rel_path::rel_path;
 
     #[test]
     fn svg_files_are_highlighted_as_xml() {
@@ -431,5 +439,31 @@ mod tests {
         assert_eq!(highlighted("attribute"), ["width"]);
         assert_eq!(highlighted("string"), [r#""24""#]);
         assert_eq!(highlighted("comment"), ["<!-- icon -->"]);
+    }
+
+    #[gpui::test]
+    fn test_env_files_are_not_shell_scripts(cx: &mut App) {
+        let settings_store = SettingsStore::test(cx);
+        cx.set_global(settings_store);
+
+        let registry = Arc::new(LanguageRegistry::test(cx.background_executor().clone()));
+        registry.add(crate::language("env", tree_sitter_bash::LANGUAGE.into()));
+        registry.add(crate::language("bash", tree_sitter_bash::LANGUAGE.into()));
+
+        let language_of = |path: &str, cx: &App| {
+            let file: Arc<dyn File> = Arc::new(TestFile {
+                path: Arc::from(rel_path(path)),
+                root_name: "zed".into(),
+                local_root: None,
+            });
+
+            registry
+                .language_for_file(&file, None, cx)
+                .and_then(|id| registry.language_name_for_id(id))
+        };
+
+        assert_eq!(language_of(".env", cx), Some("Env".into()));
+        assert_eq!(language_of(".envrc", cx), Some("Shell Script".into()));
+        assert_eq!(language_of("deploy.sh", cx), Some("Shell Script".into()));
     }
 }

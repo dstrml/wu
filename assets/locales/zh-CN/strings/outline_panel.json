@@ -1,7 +1,9 @@
 {
   "Clear Filter": "清除筛选",
+  "Collapse": "折叠",
   "Copy Path": "复制路径",
   "Copy Relative Path": "复制相对路径",
+  "Expand": "展开",
   "Fold Directory": "合并文件夹",
   "Hide Symbols": "隐藏符号",
   "Lines {start}- {end}": "第 {start}-{end} 行",

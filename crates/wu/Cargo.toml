@@ -239,6 +239,7 @@ search = { workspace = true, features = ["test-support"] }
 icon = ["resources/app-icon-dev@2x.png", "resources/app-icon-dev.png"]
 identifier = "me.farshed.Wu-Dev"
 name = "Wu Dev"
+category = "Developer Tool"
 osx_minimum_system_version = "10.15.7"
 osx_info_plist_exts = ["resources/info/*"]
 osx_url_schemes = ["wu"]
@@ -247,6 +248,7 @@ osx_url_schemes = ["wu"]
 icon = ["resources/app-icon@2x.png", "resources/app-icon.png"]
 identifier = "me.farshed.Wu"
 name = "Wu"
+category = "Developer Tool"
 osx_minimum_system_version = "10.15.7"
 osx_info_plist_exts = ["resources/info/*"]
 osx_url_schemes = ["wu"]

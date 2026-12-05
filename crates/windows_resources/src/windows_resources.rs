@@ -71,8 +71,10 @@ pub fn compile(manifest: bool) -> Result<(), Box<dyn std::error::Error>> {
         version_parts.next().unwrap_or(0),
     );
 
+    // rc.exe reads the .rc file in the ANSI code page by default, which mangles non-ASCII paths.
     let rc_content = format!(
-        r#"1 ICON "{icon_escaped}"
+        r#"#pragma code_page(65001)
+1 ICON "{icon_escaped}"
 {manifest_line}
 
 1 VERSIONINFO
