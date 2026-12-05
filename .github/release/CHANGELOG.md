@@ -4,12 +4,12 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
-- Notify users on Wu <1.1.17 to manually reinstall.
+- Notify users on Wu <1.1.17 to manually reinstall once.
 - Fix files dragged in from another app being ignored.
 - Fix Claude chat turns looking finished after a steer while the agent is still working.
 - Send Ctrl+S and Ctrl+T to the terminal on Windows and Linux.
 - Add attaching to a running container, from the remote projects window or the `projects: attach to running container` command.
-- Port changes from Zed 1.23.0 and 1.24.4.
+- Port changes from Zed 1.23.0, 1.24.4, and 1.25.3.
 
 ## 1.6.0 - 2026-12-03
 

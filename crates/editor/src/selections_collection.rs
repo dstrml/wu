@@ -566,6 +566,7 @@ impl SelectionsCollection {
             snapshot,
             collection: self,
             selections_changed: false,
+            preserve_buffer_positions: false,
         };
 
         let result = change(&mut mutable_collection);
@@ -649,6 +650,7 @@ pub struct MutableSelectionsCollection<'snap, 'a> {
     collection: &'a mut SelectionsCollection,
     snapshot: &'snap DisplaySnapshot,
     selections_changed: bool,
+    preserve_buffer_positions: bool,
 }
 
 impl<'snap, 'a> fmt::Debug for MutableSelectionsCollection<'snap, 'a> {
@@ -661,6 +663,10 @@ impl<'snap, 'a> fmt::Debug for MutableSelectionsCollection<'snap, 'a> {
 }
 
 impl<'snap, 'a> MutableSelectionsCollection<'snap, 'a> {
+    pub(crate) fn preserve_buffer_positions(&mut self) {
+        self.preserve_buffer_positions = true;
+    }
+
     pub fn display_snapshot(&self) -> DisplaySnapshot {
         self.snapshot.clone()
     }
@@ -862,9 +868,12 @@ impl<'snap, 'a> MutableSelectionsCollection<'snap, 'a> {
 
     pub fn select_anchors(&mut self, selections: Vec<Selection<Anchor>>) {
         let map = self.display_snapshot();
-        let resolved_selections =
-            resolve_selections_wrapping_blocks::<MultiBufferOffset, _>(&selections, &map)
-                .collect::<Vec<_>>();
+        let resolved_selections = resolve_selections::<MultiBufferOffset, _>(
+            &selections,
+            &map,
+            !self.preserve_buffer_positions,
+        )
+        .collect::<Vec<_>>();
         self.select(resolved_selections);
     }
 
@@ -1213,9 +1222,21 @@ where
     D: MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
     I: 'a + IntoIterator<Item = &'a Selection<Anchor>>,
 {
+    resolve_selections(selections, map, true)
+}
+
+fn resolve_selections<'a, D, I>(
+    selections: I,
+    map: &'a DisplaySnapshot,
+    expand_blocks: bool,
+) -> impl 'a + Iterator<Item = Selection<D>>
+where
+    D: MultiBufferDimension + Sub + AddAssign<<D as Sub>::Output> + Ord,
+    I: 'a + IntoIterator<Item = &'a Selection<Anchor>>,
+{
     // Without collapsed content, coalescing in buffer point space is equivalent to coalescing in
     // display point space, so skip the per-selection display-coordinate round trip.
-    if !map.has_collapsed_content() {
+    if !expand_blocks || !map.has_collapsed_content() {
         Either::Left(resolve_selections_without_display_round_trip(
             selections, map,
         ))

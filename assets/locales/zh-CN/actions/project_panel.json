@@ -91,6 +91,10 @@
     "name": "在垂直拆分中打开",
     "description": "在垂直拆分的窗格中打开所选文件。"
   },
+  "project_panel::OpenSvgPreview": {
+    "name": "打开 SVG 预览",
+    "description": "打开所选文件的 SVG 预览。"
+  },
   "project_panel::Paste": {
     "name": "粘贴",
     "description": "粘贴之前剪切或复制的项。"

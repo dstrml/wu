@@ -7,7 +7,8 @@ use std::sync::Arc;
 pub use decorated_icon::*;
 use gpui::{
     AnimationElement, AnyElement, App, Asset, AssetLogger, DevicePixels, Hsla, ImageCacheError,
-    IntoElement, Rems, RenderImage, Size, SvgSize, Transformation, Window, img, svg,
+    ImgResourceLoader, IntoElement, Rems, RenderImage, Resource, Size, SvgSize, Transformation,
+    Window, img, svg,
 };
 pub use icon_decoration::*;
 pub use icons::*;
@@ -150,6 +151,7 @@ enum IconSource {
 pub struct Icon {
     source: IconSource,
     color: Color,
+    group_hover_color: Option<Color>,
     size: Rems,
     transformation: Transformation,
 }
@@ -159,6 +161,7 @@ impl Icon {
         Self {
             source: IconSource::Embedded(icon.path().into()),
             color: Color::default(),
+            group_hover_color: None,
             size: IconSize::default().rems(),
             transformation: Transformation::default(),
         }
@@ -180,6 +183,7 @@ impl Icon {
         Self {
             source,
             color: Color::default(),
+            group_hover_color: None,
             size: IconSize::default().rems(),
             transformation: Transformation::default(),
         }
@@ -189,9 +193,34 @@ impl Icon {
         Self {
             source: IconSource::ExternalSvg(svg),
             color: Color::default(),
+            group_hover_color: None,
             size: IconSize::default().rems(),
             transformation: Transformation::default(),
         }
+    }
+
+    pub fn preload(&self, window: &Window, cx: &mut App) {
+        match &self.source {
+            IconSource::EmbeddedImage(path) => {
+                let source = (path.clone(), self.device_size(window));
+                drop(cx.fetch_asset::<AssetLogger<EmbeddedSvgIcon>>(&source));
+            }
+            IconSource::External(path) if is_svg(path) => {
+                let source = (path.clone(), self.device_size(window));
+                drop(cx.fetch_asset::<AssetLogger<ExternalSvgIcon>>(&source));
+            }
+            IconSource::External(path) => {
+                drop(cx.fetch_asset::<ImgResourceLoader>(&Resource::Path(path.clone())));
+            }
+            IconSource::Embedded(_) | IconSource::ExternalSvg(_) => {}
+        }
+    }
+
+    fn device_size(&self, window: &Window) -> DevicePixels {
+        DevicePixels(
+            (f32::from(self.size.to_pixels(window.rem_size())) * window.scale_factor()).ceil()
+                as i32,
+        )
     }
 
     pub fn color(mut self, color: Color) -> Self {
@@ -212,6 +241,11 @@ impl Icon {
         self
     }
 
+    pub(crate) fn group_hover_color(mut self, color: impl Into<Option<Color>>) -> Self {
+        self.group_hover_color = color.into();
+        self
+    }
+
     /// Sets a custom size for the icon, in [`Rems`].
     ///
     /// Not to be exposed outside of the `ui` crate.
@@ -219,6 +253,11 @@ impl Icon {
         self.size = size;
         self
     }
+}
+
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
 }
 
 impl Transformable for Icon {
@@ -290,6 +329,8 @@ impl Asset for EmbeddedSvgIcon {
 
 impl RenderOnce for Icon {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let device_size = self.device_size(window);
+        let group_hover_color = self.group_hover_color.map(|color| color.color(cx));
         match self.source {
             IconSource::Embedded(path) => svg()
                 .with_transformation(self.transformation)
@@ -297,6 +338,9 @@ impl RenderOnce for Icon {
                 .flex_none()
                 .path(path)
                 .text_color(self.color.color(cx))
+                .when_some(group_hover_color, |this, hover_color| {
+                    this.group_hover("", |style| style.text_color(hover_color))
+                })
                 .into_any_element(),
             IconSource::ExternalSvg(path) => svg()
                 .external_path(path)
@@ -304,29 +348,17 @@ impl RenderOnce for Icon {
                 .size(self.size)
                 .flex_none()
                 .text_color(self.color.color(cx))
-                .into_any_element(),
-            IconSource::EmbeddedImage(path) => {
-                let device_size = DevicePixels(
-                    (f32::from(self.size.to_pixels(window.rem_size())) * window.scale_factor())
-                        .ceil() as i32,
-                );
-                img(move |window: &mut Window, cx: &mut App| {
-                    window
-                        .use_asset::<AssetLogger<EmbeddedSvgIcon>>(&(path.clone(), device_size), cx)
+                .when_some(group_hover_color, |this, hover_color| {
+                    this.group_hover("", |style| style.text_color(hover_color))
                 })
-                .size(self.size)
-                .flex_none()
-                .into_any_element()
-            }
-            IconSource::External(path)
-                if path
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("svg")) =>
-            {
-                let device_size = DevicePixels(
-                    (f32::from(self.size.to_pixels(window.rem_size())) * window.scale_factor())
-                        .ceil() as i32,
-                );
+                .into_any_element(),
+            IconSource::EmbeddedImage(path) => img(move |window: &mut Window, cx: &mut App| {
+                window.use_asset::<AssetLogger<EmbeddedSvgIcon>>(&(path.clone(), device_size), cx)
+            })
+            .size(self.size)
+            .flex_none()
+            .into_any_element(),
+            IconSource::External(path) if is_svg(&path) => {
                 img(move |window: &mut Window, cx: &mut App| {
                     window
                         .use_asset::<AssetLogger<ExternalSvgIcon>>(&(path.clone(), device_size), cx)
