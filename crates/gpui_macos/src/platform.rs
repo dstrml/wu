@@ -796,6 +796,12 @@ impl Platform for MacPlatform {
             .spawn(async move {
                 unsafe {
                     let panel = NSOpenPanel::openPanel(nil);
+                    if panel == nil {
+                        done_tx
+                            .send(Err(anyhow!("macOS could not create the open dialog")))
+                            .ok();
+                        return;
+                    }
                     panel.setCanChooseDirectories_(options.directories.to_objc());
                     panel.setCanChooseFiles_(options.files.to_objc());
                     panel.setAllowsMultipleSelection_(options.multiple.to_objc());
@@ -849,6 +855,12 @@ impl Platform for MacPlatform {
             .spawn(async move {
                 unsafe {
                     let panel = NSSavePanel::savePanel(nil);
+                    if panel == nil {
+                        done_tx
+                            .send(Err(anyhow!("macOS could not create the save dialog")))
+                            .ok();
+                        return;
+                    }
                     let path = ns_string(directory.to_string_lossy().as_ref());
                     let url = NSURL::fileURLWithPath_isDirectory_(nil, path, true.to_objc());
                     panel.setDirectoryURL(url);

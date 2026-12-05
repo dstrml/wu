@@ -192,6 +192,7 @@ pub(crate) fn translated_setting_value(label: &str) -> Option<SharedString> {
         "Error" => tc!("setting value", "Error"),
         "Errors" => tc!("setting value", "Errors"),
         "Expanded" => tc!("setting value", "Expanded"),
+        "Extension" => tc!("setting value", "Extension"),
         "ExtraOne" => tc!("setting value", "Extra One"),
         "ExtraTwo" => tc!("setting value", "Extra Two"),
         "Fallback" => tc!("setting value", "Fallback"),
