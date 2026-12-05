@@ -1,6 +1,7 @@
 {
   "(Linux only) choose how window control buttons are laid out in the titlebar.": "（仅限 Linux）选择标题栏中窗口控制按钮的布局方式。",
   "(Linux only) whether Wu or your compositor should draw window decorations.": "（仅限 Linux）由 Wu 还是由合成器绘制窗口装饰。",
+  "(macOS only) render windows using the Display P3 color space.": "（仅限 macOS）使用 Display P3 色彩空间渲染窗口。",
   "(macOS only) whether to allow Windows to tab together.": "（仅限 macOS）是否允许窗口合并为标签页。",
   "(macOS only) which fullscreen mode the toggle fullscreen action enters.": "（仅限 macOS）“切换全屏”操作进入的全屏模式。",
   "A mapping from languages to files and file extensions that should be treated as that language.": "从语言到文件和文件扩展名的映射，匹配的文件会被视为该语言。",
@@ -182,6 +183,7 @@
   "Disable Git Integration": "停用 Git 集成",
   "Disable all Git integration features in Wu.": "停用 Wu 中所有的 Git 集成功能。",
   "Display In": "显示位置",
+  "Display P3": "Display P3",
   "Display Settings": "显示设置",
   "Display indent guides in the editor.": "在编辑器中显示缩进参考线。",
   "Display the terminal title in breadcrumbs inside the terminal pane.": "在终端窗格内的痕迹导航中显示终端标题。",
@@ -998,6 +1000,7 @@
   "setting value|Error": "错误",
   "setting value|Errors": "错误",
   "setting value|Expanded": "展开时",
+  "setting value|Extension": "扩展名",
   "setting value|Extra One": "多缩进一级",
   "setting value|Extra Two": "多缩进两级",
   "setting value|Fallback": "后备",
