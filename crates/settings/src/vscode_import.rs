@@ -228,6 +228,7 @@ impl VsCodeSettings {
             status_bar: self.status_bar_settings_content(),
             activity_bar: self.activity_bar_settings_content(),
             tab_bar: self.tab_bar_settings_content(),
+            tab_switcher: None,
             tabs: self.item_settings_content(),
             terminal: self.terminal_settings_content(),
             theme: Box::new(self.theme_settings_content()),
