@@ -819,13 +819,6 @@ fn readable_on(background: gpui::Hsla, candidates: [gpui::Hsla; 2]) -> gpui::Hsl
     }
 }
 
-/// Discarding only unstaged changes says nothing about whether the file is staged.
-fn last_op_keeps_staged_changes(ops: &pending_op::PendingOps) -> bool {
-    ops.ops
-        .last()
-        .is_some_and(|op| op.git_status == pending_op::GitStatus::RevertedUnstaged)
-}
-
 fn commit_history_from_response(
     entries: Rc<[CommitHistoryEntry]>,
     is_loading: bool,
@@ -882,7 +875,20 @@ impl DiscardTarget {
     }
 
     fn keeps_staged_changes(&self) -> bool {
-        self.scope == DiscardScope::Unstaged && self.entry.status.staging().has_staged()
+        self.scope == DiscardScope::Unstaged
+            && self.entry.status.staging().has_staged()
+            && !self.removed_from_index()
+    }
+
+    /// The index has no version to restore, so the working copy is an untracked file.
+    fn removed_from_index(&self) -> bool {
+        matches!(
+            self.entry.status,
+            FileStatus::Tracked(TrackedStatus {
+                index_status: StatusCode::Deleted,
+                ..
+            })
+        )
     }
 
     /// A newly added file keeps its staged version when only unstaged changes are discarded.
@@ -3584,7 +3590,7 @@ impl GitPanel {
                 // In case the last operation in the list of pending operations
                 // failed, we can't assume the stage status for this entry and
                 // need to fallback to the actual state in the repo.
-                if ops.last_op_errored() || last_op_keeps_staged_changes(&ops) {
+                if ops.last_op_errored() || ops.last_op_keeps_staged_changes() {
                     return None;
                 }
 
@@ -5619,7 +5625,11 @@ impl GitPanel {
         let path_style = self.project.read(cx).path_style(cx);
         let selected_change = self.selected_entry.and_then(|index| {
             let entry = self.entries.get(index)?.status_entry()?;
-            Some((entry.repo_path.clone(), self.section_for_entry_index(index)))
+            Some((
+                index,
+                entry.repo_path.clone(),
+                self.section_for_entry_index(index),
+            ))
         });
         let bulk_staging = self.bulk_staging.take();
         let last_staged_path_prev_index = bulk_staging
@@ -5775,7 +5785,7 @@ impl GitPanel {
                 && let Some(entry) = single_staged_entry.as_ref()
             {
                 if let Some(ops) = repo.pending_ops_for_path(&entry.repo_path) {
-                    if ops.staged() {
+                    if ops.staged() || ops.last_op_keeps_staged_changes() {
                         self.single_staged_entry = single_staged_entry;
                     }
                 } else {
@@ -6007,10 +6017,23 @@ impl GitPanel {
         // The rebuild may have reordered rows, invalidating the anchor index.
         self.mark_range_gesture = None;
 
-        if let Some((path, section)) = selected_change {
-            self.selected_entry = section
-                .and_then(|section| self.entry_by_path_in_section(&path, section))
-                .or_else(|| self.entry_by_path(&path));
+        if let Some((index, path, section)) = selected_change {
+            let in_section =
+                section.and_then(|section| self.entry_by_path_in_section(&path, section));
+            // After an unstaged-only discard, the next discard must not land on the file's staged row.
+            let unstaged_discarded = in_section.is_none()
+                && section == Some(Section::Unstaged)
+                && self.active_repository.as_ref().is_some_and(|repository| {
+                    repository
+                        .read(cx)
+                        .pending_ops_for_path(&path)
+                        .is_some_and(|ops| ops.last_op_keeps_staged_changes())
+                });
+            self.selected_entry = if unstaged_discarded {
+                self.nearest_file_row_in_section(index, Section::Unstaged)
+            } else {
+                in_section.or_else(|| self.entry_by_path(&path))
+            };
         }
         self.select_first_entry_if_none(window, cx);
         self.select_last_entry_if_out_of_bounds(window, cx);
@@ -6041,6 +6064,24 @@ impl GitPanel {
         } else {
             ToggleState::Indeterminate
         }
+    }
+
+    fn nearest_file_row_in_section(&self, index: usize, section: Section) -> Option<usize> {
+        let mut current_section = None;
+        let mut previous = None;
+        for (row, entry) in self.entries.iter().enumerate() {
+            if let GitListEntry::Header(header) = entry {
+                current_section = Some(header.header);
+            }
+            if current_section != Some(section) || entry.status_entry().is_none() {
+                continue;
+            }
+            if row >= index {
+                return Some(row);
+            }
+            previous = Some(row);
+        }
+        previous
     }
 
     fn section_for_entry_index(&self, ix: usize) -> Option<Section> {
@@ -8994,7 +9035,7 @@ impl GitPanel {
 
         let is_staging_or_staged = repo
             .pending_ops_for_path(&repo_path)
-            .filter(|ops| !last_op_keeps_staged_changes(ops))
+            .filter(|ops| !ops.last_op_keeps_staged_changes())
             .map(|ops| !ops.last_op_errored() && (ops.staging() || ops.staged()))
             .or_else(|| {
                 repo.status_for_path(&repo_path)
@@ -16292,6 +16333,66 @@ mod tests {
         cx.run_until_parked();
 
         assert!(!fs.is_file(path!("/project/untracked.txt").as_ref()).await);
+    }
+
+    #[gpui::test]
+    async fn test_discard_unstaged_row_of_file_removed_from_index_trashes_it(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (fs, panel, mut cx) = setup_git_panel_with_index_contents(
+            cx,
+            &[("removed.txt", "head\n")],
+            &[],
+            json!({
+                ".git": {},
+                "removed.txt": "head\n",
+            }),
+        )
+        .await;
+
+        discard_row(&panel, "removed.txt", Section::Unstaged, &mut cx);
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Trash");
+        cx.run_until_parked();
+
+        assert!(!fs.is_file(path!("/project/removed.txt").as_ref()).await);
+    }
+
+    #[gpui::test]
+    async fn test_selection_stays_in_unstaged_section_after_unstaged_discard(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let (fs, panel, mut cx) = setup_git_panel_with_index_contents(
+            cx,
+            &[("a.txt", "head\n"), ("b.txt", "head\n")],
+            &[("a.txt", "staged\n"), ("b.txt", "head\n")],
+            json!({
+                ".git": {},
+                "a.txt": "unstaged\n",
+                "b.txt": "changed\n",
+            }),
+        )
+        .await;
+
+        fs.pause_events();
+        discard_row(&panel, "a.txt", Section::Unstaged, &mut cx);
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.update_visible_entries(window, cx);
+            let selected = panel.selected_entry.expect("a row should be selected");
+            assert_eq!(
+                panel.section_for_entry_index(selected),
+                Some(Section::Unstaged)
+            );
+            assert_eq!(
+                panel.entries[selected].status_entry().unwrap().repo_path,
+                repo_path("b.txt")
+            );
+        });
+        fs.unpause_events_and_flush();
+        cx.run_until_parked();
     }
 
     #[gpui::test]

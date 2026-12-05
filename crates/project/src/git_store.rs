@@ -8373,7 +8373,7 @@ impl Repository {
                 .filter_map(|entry| {
                     if let Some(ops) = pending_ops
                         .get(&PathKey(entry.repo_path.as_ref().clone()), ())
-                        .filter(|ops| !ops.last_op_errored())
+                        .filter(|ops| !ops.last_op_errored() && !ops.last_op_keeps_staged_changes())
                     {
                         if ops.staging() || ops.staged() {
                             None
@@ -8407,7 +8407,7 @@ impl Repository {
                 .filter_map(|entry| {
                     if let Some(ops) = pending_ops
                         .get(&PathKey(entry.repo_path.as_ref().clone()), ())
-                        .filter(|ops| !ops.last_op_errored())
+                        .filter(|ops| !ops.last_op_errored() && !ops.last_op_keeps_staged_changes())
                     {
                         if !ops.staging() && !ops.staged() {
                             None

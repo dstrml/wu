@@ -298,13 +298,15 @@ impl ThemeRegistry {
 
     /// Removes the icon themes with the given names from the registry.
     pub fn remove_icon_themes(&self, icon_themes_to_remove: &[SharedString]) {
-        let mut state = self.state.write();
-        if !icon_themes_to_remove.is_empty() {
-            state.loaded_icon_theme = None;
+        {
+            let mut state = self.state.write();
+            if !icon_themes_to_remove.is_empty() {
+                state.loaded_icon_theme = None;
+            }
+            state
+                .icon_themes
+                .retain(|name, _| !icon_themes_to_remove.contains(name));
         }
-        state
-            .icon_themes
-            .retain(|name, _| !icon_themes_to_remove.contains(name));
         if icon_themes_to_remove
             .iter()
             .any(|name| BUNDLED_ICON_THEME_NAMES.contains(&name.as_ref()))
@@ -458,6 +460,16 @@ mod tests {
             let icon_theme = registry.get_icon_theme(name).unwrap();
             assert_icon_paths_exist(&registry, &icon_theme);
         }
+    }
+
+    #[test]
+    fn removing_a_bundled_icon_theme_name_reloads_it() {
+        let registry = ThemeRegistry::new(Box::new(assets::Assets));
+        let name = SharedString::from(BUNDLED_ICON_THEME_NAMES[0]);
+
+        registry.remove_icon_themes(std::slice::from_ref(&name));
+
+        assert!(registry.get_icon_theme(&name).is_ok());
     }
 
     fn assert_icon_paths_exist(registry: &ThemeRegistry, icon_theme: &IconTheme) {

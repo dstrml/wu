@@ -7,8 +7,8 @@ use std::sync::Arc;
 pub use decorated_icon::*;
 use gpui::{
     AnimationElement, AnyElement, App, Asset, AssetLogger, DevicePixels, Hsla, ImageCacheError,
-    ImgResourceLoader, IntoElement, Rems, RenderImage, Resource, Size, SvgSize, Transformation,
-    Window, img, svg,
+    ImgResourceLoader, IntoElement, Rems, RenderImage, Resource, Size, SvgSize, Task,
+    Transformation, Window, img, svg,
 };
 pub use icon_decoration::*;
 pub use icons::*;
@@ -199,20 +199,22 @@ impl Icon {
         }
     }
 
-    pub fn preload(&self, window: &Window, cx: &mut App) {
+    /// Starts loading the icon's image. The task ends when the image is ready to draw.
+    pub fn preload(&self, window: &Window, cx: &mut App) -> Option<Task<()>> {
         match &self.source {
             IconSource::EmbeddedImage(path) => {
                 let source = (path.clone(), self.device_size(window));
-                drop(cx.fetch_asset::<AssetLogger<EmbeddedSvgIcon>>(&source));
+                Some(preload_asset::<AssetLogger<EmbeddedSvgIcon>>(&source, cx))
             }
             IconSource::External(path) if is_svg(path) => {
                 let source = (path.clone(), self.device_size(window));
-                drop(cx.fetch_asset::<AssetLogger<ExternalSvgIcon>>(&source));
+                Some(preload_asset::<AssetLogger<ExternalSvgIcon>>(&source, cx))
             }
-            IconSource::External(path) => {
-                drop(cx.fetch_asset::<ImgResourceLoader>(&Resource::Path(path.clone())));
-            }
-            IconSource::Embedded(_) | IconSource::ExternalSvg(_) => {}
+            IconSource::External(path) => Some(preload_asset::<ImgResourceLoader>(
+                &Resource::Path(path.clone()),
+                cx,
+            )),
+            IconSource::Embedded(_) | IconSource::ExternalSvg(_) => None,
         }
     }
 
@@ -253,6 +255,13 @@ impl Icon {
         self.size = size;
         self
     }
+}
+
+fn preload_asset<A: Asset>(source: &A::Source, cx: &mut App) -> Task<()> {
+    let (load, _) = cx.fetch_asset::<A>(source);
+    cx.spawn(async move |_| {
+        load.await;
+    })
 }
 
 fn is_svg(path: &Path) -> bool {
