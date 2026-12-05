@@ -80,6 +80,9 @@ const DOCKED_COMPOSER_RADIUS: f32 = 22.;
 const SEND_BUTTON_SIZE: f32 = 28.;
 const USER_COLLAPSED_LINES: usize = 5;
 const USER_COLLAPSE_CHARS: usize = 400;
+const ERROR_COLLAPSED_LINES: usize = 3;
+const ERROR_COLLAPSE_CHARS: usize = 150;
+const ERROR_LINE_HEIGHT: f32 = 18.;
 const USER_LINE_HEIGHT: f32 = 22.;
 const USER_TOGGLE_GAP: f32 = 8.;
 const ATTACHMENT_THUMB_WIDTH: f32 = 112.;
@@ -174,6 +177,7 @@ pub struct ChatView {
     expanded_rows: HashSet<String>,
     group_overrides: HashMap<String, bool>,
     expanded_users: HashSet<usize>,
+    expanded_errors: HashSet<usize>,
     expanded_questions: HashSet<String>,
     user_markdown: HashMap<usize, Entity<Markdown>>,
     parse_watchers: HashMap<gpui::EntityId, Subscription>,
@@ -365,6 +369,7 @@ impl ChatView {
             expanded_rows: HashSet::default(),
             group_overrides: HashMap::default(),
             expanded_users: HashSet::default(),
+            expanded_errors: HashSet::default(),
             expanded_questions: HashSet::default(),
             user_markdown: HashMap::default(),
             parse_watchers: HashMap::default(),
@@ -1596,6 +1601,7 @@ impl ChatView {
                 self.render_reply(index, style, cx)
             }
             RowKind::Notice(index) => self.render_notice(index, cx),
+            RowKind::Errors { start, end } => self.render_errors(start..end, cx),
             RowKind::Image(index) => self.render_generated_image(index, cx),
             RowKind::Actions => self.render_turn_actions(row.turn, &turn, cx),
             RowKind::Working => self.render_working_trailer(cx),
@@ -2162,19 +2168,14 @@ impl ChatView {
     }
 
     fn render_notice(&self, index: usize, cx: &Context<Self>) -> AnyElement {
-        let Some(Entry::Notice { text, is_error }) = self.entries(cx).get(index) else {
+        let Some(Entry::Notice { text, .. }) = self.entries(cx).get(index) else {
             return div().into_any_element();
         };
-        let text = crate::session::translated_notice(text);
-        if *is_error {
-            self.render_error(index, text, cx)
-        } else {
-            div()
-                .text_size(ui(12.))
-                .text_color(cx.theme().colors().text_muted)
-                .child(text)
-                .into_any_element()
-        }
+        div()
+            .text_size(ui(12.))
+            .text_color(cx.theme().colors().text_muted)
+            .child(crate::session::translated_notice(text))
+            .into_any_element()
     }
 
     fn render_generated_image(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -2333,89 +2334,136 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn render_error(&self, index: usize, text: SharedString, cx: &Context<Self>) -> AnyElement {
+    fn render_errors(&self, range: Range<usize>, cx: &Context<Self>) -> AnyElement {
+        let messages: Vec<SharedString> = self
+            .entries(cx)
+            .get(range.clone())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|entry| match entry {
+                Entry::Notice {
+                    text,
+                    is_error: true,
+                } => Some(crate::session::translated_notice(text)),
+                _ => None,
+            })
+            .collect();
+        let Some(latest) = messages.last().cloned() else {
+            return div().into_any_element();
+        };
+        let start = range.start;
+        let count = messages.len();
+        let colors = cx.theme().colors();
         let danger = cx.theme().status().error;
-        let danger_muted = mix(danger, cx.theme().colors().text, 0.28).opacity(0.8);
-        let copy_key: SharedString = format!("copy-error-{index}").into();
+        let danger_muted = mix(danger, colors.text, 0.28).opacity(0.8);
+        let muted = colors.text_muted;
+        let expandable = count > 1
+            || latest.lines().count() > ERROR_COLLAPSED_LINES
+            || latest.chars().count() > ERROR_COLLAPSE_CHARS;
+        let expanded = expandable && self.expanded_errors.contains(&start);
+        let group: SharedString = format!("agent-errors-{start}").into();
+        let copy_key: SharedString = format!("copy-error-{start}").into();
         let is_copied = self.copied.as_ref() == Some(&copy_key);
-        div()
-            .py(px(4.))
+        let copy_text = messages
+            .iter()
+            .map(|message| message.as_ref())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let line_box = || {
+            div()
+                .flex_none()
+                .h(px(ERROR_LINE_HEIGHT))
+                .flex()
+                .items_center()
+        };
+        h_flex()
+            .id(("agent-errors", start))
+            .group(group.clone())
             .w_full()
+            .items_start()
+            .gap(px(8.))
+            .pl(px(8.))
+            .border_l_2()
+            .border_color(danger.opacity(0.45))
+            .text_size(px(12.))
+            .line_height(px(ERROR_LINE_HEIGHT))
+            .child(
+                line_box().child(icon(IconName::AgentDangerTriangle, 12.).text_color(danger_muted)),
+            )
             .child(
                 v_flex()
-                    .w_full()
-                    .overflow_hidden()
-                    .gap(px(6.))
-                    .rounded(px(10.))
-                    .border_1()
-                    .border_color(danger.opacity(0.16))
-                    .bg(danger.opacity(0.05))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .text_size(px(12.))
-                    .child(
-                        h_flex()
-                            .gap(px(8.))
-                            .child(
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .text_color(colors.text.opacity(0.8))
+                    .map(|this| {
+                        if expanded {
+                            this.children(messages.into_iter().map(|message| div().child(message)))
+                        } else {
+                            this.child(
                                 div()
-                                    .flex_none()
-                                    .size(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(6.))
-                                    .bg(danger.opacity(0.12))
-                                    .child(
-                                        icon(IconName::AgentDangerTriangle, 12.)
-                                            .text_color(danger_muted),
-                                    ),
+                                    .line_clamp(ERROR_COLLAPSED_LINES)
+                                    .text_ellipsis()
+                                    .child(latest),
                             )
-                            .child(
-                                div()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(danger_muted)
-                                    .child(t!("Error")),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .id(ElementId::Name(copy_key.clone()))
-                                    .flex_none()
-                                    .size(px(20.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .hover(|style| style.bg(danger.opacity(0.12)))
-                                    .tooltip(Tooltip::text(t!("Copy message")))
-                                    .child(
-                                        icon(
-                                            if is_copied {
-                                                IconName::AgentCheck
-                                            } else {
-                                                IconName::AgentCopy
-                                            },
-                                            12.,
-                                        )
-                                        .text_color(danger_muted),
-                                    )
-                                    .on_click(cx.listener({
-                                        let text = text.to_string();
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.copy(copy_key.clone(), text.clone(), cx)
-                                        }
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .w_full()
-                            .text_color(cx.theme().colors().text.opacity(0.8))
-                            .child(text),
+                        }
+                    }),
+            )
+            .when(count > 1, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_color(muted)
+                        .child(format!("×{count}")),
+                )
+            })
+            .when(expandable, |this| {
+                this.child(
+                    line_box().child(
+                        icon(
+                            if expanded {
+                                IconName::AgentArrowUp
+                            } else {
+                                IconName::AgentArrowDown
+                            },
+                            12.,
+                        )
+                        .text_color(muted),
                     ),
+                )
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.expanded_errors.remove(&start) {
+                        this.expanded_errors.insert(start);
+                    }
+                    cx.notify();
+                }))
+            })
+            .child(
+                line_box()
+                    .id(ElementId::Name(copy_key.clone()))
+                    .w(px(ERROR_LINE_HEIGHT))
+                    .justify_center()
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(danger.opacity(0.12)))
+                    .when(!is_copied, |this| this.visible_on_hover(group))
+                    .tooltip(Tooltip::text(t!("Copy message")))
+                    .child(
+                        icon(
+                            if is_copied {
+                                IconName::AgentCheck
+                            } else {
+                                IconName::AgentCopy
+                            },
+                            12.,
+                        )
+                        .text_color(danger_muted),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.copy(copy_key.clone(), copy_text.clone(), cx)
+                    })),
             )
             .into_any_element()
     }
@@ -3540,6 +3588,7 @@ enum RowKind {
     ToolGroup { start: usize, end: usize },
     Message(usize),
     Notice(usize),
+    Errors { start: usize, end: usize },
     Image(usize),
     Actions,
     Working,
@@ -3550,9 +3599,10 @@ impl RowKind {
     fn spacing(self) -> Option<TranscriptRow> {
         match self {
             RowKind::Worked | RowKind::ToolGroup { .. } => Some(TranscriptRow::ToolGroup),
-            RowKind::Message(_) | RowKind::Notice(_) | RowKind::Image(_) => {
-                Some(TranscriptRow::Other)
-            }
+            RowKind::Message(_)
+            | RowKind::Notice(_)
+            | RowKind::Errors { .. }
+            | RowKind::Image(_) => Some(TranscriptRow::Other),
             RowKind::User(_) | RowKind::Actions | RowKind::Working | RowKind::Retry(_) => None,
         }
     }
@@ -3563,6 +3613,7 @@ impl RowKind {
             RowKind::ToolGroup { start, .. } => Some(("agent-row-tools", start).into()),
             RowKind::Message(entry) => Some(("agent-row-message", entry).into()),
             RowKind::Notice(entry) => Some(("agent-row-notice", entry).into()),
+            RowKind::Errors { start, .. } => Some(("agent-row-errors", start).into()),
             RowKind::Image(entry) => Some(("agent-row-image", entry).into()),
             RowKind::Actions => Some(("agent-row-actions", turn).into()),
             RowKind::Working => Some(("agent-row-working", turn).into()),
@@ -3584,6 +3635,10 @@ impl Row {
                 turn: self.turn,
                 kind: RowKind::ToolGroup { start, end: start },
             },
+            RowKind::Errors { start, .. } => Row {
+                turn: self.turn,
+                kind: RowKind::Errors { start, end: start },
+            },
             _ => self,
         }
     }
@@ -3594,7 +3649,7 @@ impl Row {
             | RowKind::Message(entry)
             | RowKind::Notice(entry)
             | RowKind::Image(entry) => entry,
-            RowKind::ToolGroup { start, .. } => start,
+            RowKind::ToolGroup { start, .. } | RowKind::Errors { start, .. } => start,
             RowKind::Worked => turn.items.start,
             RowKind::Actions | RowKind::Working | RowKind::Retry(_) => turn.items.end,
         }
@@ -3637,10 +3692,15 @@ fn push_turn_rows(
         _ => turn.items.clone(),
     };
     let mut group: Option<(usize, bool)> = None;
+    let mut errors: Option<usize> = None;
     for index in shown.start..shown.end.min(entries.len()) {
         let Some(entry) = entries.get(index) else {
             break;
         };
+        let is_error = matches!(entry, Entry::Notice { is_error: true, .. });
+        if !is_error && let Some(start) = errors.take() {
+            push(RowKind::Errors { start, end: index });
+        }
         let spawns_subagent = match entry {
             Entry::Tool(tool) => Some(tool.call.is_subagent_spawn()),
             Entry::Thinking(_) => Some(false),
@@ -3659,10 +3719,19 @@ fn push_turn_rows(
                 }
             }
             Entry::Assistant { .. } => push(RowKind::Message(index)),
+            Entry::Notice { .. } if is_error => {
+                errors.get_or_insert(index);
+            }
             Entry::Notice { .. } => push(RowKind::Notice(index)),
             Entry::Image { .. } => push(RowKind::Image(index)),
             Entry::User { .. } => {}
         }
+    }
+    if let Some(start) = errors {
+        push(RowKind::Errors {
+            start,
+            end: shown.end.min(entries.len()),
+        });
     }
     if let Some((start, _)) = group {
         push(RowKind::ToolGroup {
@@ -4598,6 +4667,64 @@ mod tests {
         );
         assert_eq!(shown.transcript.turns.len(), 1);
         assert_eq!(shown.transcript.turns[0].user, None);
+    }
+
+    #[gpui::test]
+    async fn errors_in_a_row_share_one_row(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let store = new_store(directory.path(), cx);
+        let session = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
+        });
+        let error = |message: &str| agent_harness::AgentEvent::Error {
+            message: message.into(),
+        };
+        let working = RowFlags {
+            working: true,
+            ..SHOWN_IN_FULL
+        };
+        let expanded_work = HashSet::default();
+        let mut shown = ShownRows {
+            transcript: Transcript::default(),
+            list: Vec::new(),
+        };
+
+        crate::session::tests::feed_user(&session, "first", cx);
+        crate::session::tests::feed_events(&session, vec![error("one")], cx);
+        shown.sync(&session, working, &expanded_work, cx);
+        assert_eq!(
+            shown.transcript.rows,
+            [
+                row(0, RowKind::User(0)),
+                row(0, RowKind::Errors { start: 1, end: 2 }),
+                row(0, RowKind::Working),
+            ]
+        );
+
+        crate::session::tests::feed_events(&session, vec![error("two")], cx);
+        let edits = shown.sync(&session, working, &expanded_work, cx);
+        assert_eq!(
+            edits,
+            RowEdits {
+                splice: None,
+                remeasure: vec![1],
+            },
+            "an error joining the last run only remeasures that run"
+        );
+
+        crate::session::tests::feed_events(&session, vec![text("Back."), error("three")], cx);
+        shown.sync(&session, working, &expanded_work, cx);
+        assert_eq!(
+            shown.transcript.rows,
+            [
+                row(0, RowKind::User(0)),
+                row(0, RowKind::Errors { start: 1, end: 3 }),
+                row(0, RowKind::Message(3)),
+                row(0, RowKind::Errors { start: 4, end: 5 }),
+                row(0, RowKind::Working),
+            ]
+        );
+        assert_eq!(shown.transcript.row_for_entry(2), Some(1));
     }
 
     #[gpui::test]
