@@ -1,3 +1,4 @@
+#[cfg(feature = "auth")]
 pub mod auth;
 mod conn;
 mod message_stream;

@@ -1,6 +1,6 @@
 use crate::Tooltip;
 use crate::prelude::*;
-use num_format::{Locale, ToFormattedString};
+use crate::utils::with_thousands_separators;
 
 #[derive(IntoElement, RegisterComponent)]
 pub struct DiffStat {
@@ -36,8 +36,8 @@ impl DiffStat {
 impl RenderOnce for DiffStat {
     fn render(self, _: &mut Window, _cx: &mut App) -> impl IntoElement {
         let tooltip = self.tooltip;
-        let added = self.added.to_formatted_string(&Locale::en);
-        let removed = self.removed.to_formatted_string(&Locale::en);
+        let added = with_thousands_separators(self.added as u64);
+        let removed = with_thousands_separators(self.removed as u64);
 
         h_flex()
             .id(self.id)

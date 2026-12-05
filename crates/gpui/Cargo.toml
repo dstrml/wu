@@ -20,6 +20,9 @@ workspace = true
 default = ["font-kit", "wayland", "x11", "windows-manifest"]
 test-support = [
     "leak-detection",
+    "scheduler/test-support",
+    "dep:futures-concurrency",
+    "dep:postage",
     "collections/test-support",
     "http_client/test-support",
     "wayland",
@@ -54,7 +57,7 @@ ctor.workspace = true
 derive_more.workspace = true
 etagere.workspace = true
 futures.workspace = true
-futures-concurrency.workspace = true
+futures-concurrency = { workspace = true, optional = true }
 gpui_macros.workspace = true
 gpui_shared_string.workspace = true
 http_client.workspace = true
@@ -65,7 +68,7 @@ log.workspace = true
 num_cpus = "1.13"
 parking = "2.0.0"
 parking_lot.workspace = true
-postage.workspace = true
+postage = { workspace = true, optional = true }
 proptest = { workspace = true, optional = true }
 chrono.workspace = true
 profiling.workspace = true
@@ -77,7 +80,6 @@ scheduler.workspace = true
 resvg.workspace = true
 usvg.workspace = true
 ttf-parser = "0.25"
-util_macros.workspace = true
 schemars.workspace = true
 seahash = "4.1"
 serde.workspace = true
@@ -122,6 +124,9 @@ windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Powe
 
 
 [dev-dependencies]
+futures-concurrency.workspace = true
+postage.workspace = true
+util_macros.workspace = true
 backtrace.workspace = true
 collections = { workspace = true, features = ["test-support"] }
 env_logger.workspace = true
@@ -144,12 +149,8 @@ web-sys = { version = "0.3", features = ["console"] }
 [build-dependencies]
 embed-resource = { version = "3.0", optional = true }
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
-bindgen = "0.71"
-
 [package.metadata.cargo-shear]
 ignored = [
-    "bindgen",
     "font-kit",
     "getrandom",
     "objc2",

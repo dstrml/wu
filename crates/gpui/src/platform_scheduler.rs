@@ -4,8 +4,7 @@ use chrono::{DateTime, Utc};
 use futures::channel::oneshot;
 use scheduler::Instant;
 use scheduler::{
-    Clock, LocalExecutor, Priority, Scheduler, SessionId, Task, TestScheduler, Timer,
-    spawn_dedicated_thread,
+    Clock, LocalExecutor, Priority, Scheduler, SessionId, Task, Timer, spawn_dedicated_thread,
 };
 #[cfg(not(target_family = "wasm"))]
 use std::task::{Context, Poll};
@@ -167,10 +166,6 @@ impl Scheduler for PlatformScheduler {
     ) -> Task<Box<dyn Any + Send + Sync>> {
         let session_id = self.next_session_id();
         spawn_dedicated_thread(session_id, self, move |executor| f(executor))
-    }
-
-    fn as_test(&self) -> Option<&TestScheduler> {
-        None
     }
 }
 

@@ -1,4 +1,5 @@
 use crate::resample;
+use crate::speech_model::SpeechModel;
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use async_compression::futures::bufread::GzipDecoder;
 use futures::{
@@ -7,7 +8,6 @@ use futures::{
 };
 use http_client::{AsyncBody, HttpClient};
 use i18n::{SharedString, t};
-use parakeet_rs::{ParakeetTDT, Transcriber as _};
 use sha2::{Digest, Sha256};
 use std::{
     io::Write as _,
@@ -487,7 +487,7 @@ impl Drop for StagingFile {
     }
 }
 
-pub(crate) struct Recognizer(ParakeetTDT);
+pub(crate) struct Recognizer(SpeechModel);
 
 impl Recognizer {
     pub(crate) fn load(model_directory: &Path) -> Result<Self> {
@@ -500,7 +500,7 @@ impl Recognizer {
         ort::init_from(&library_path)
             .with_context(|| t!("Could not load {path}", path = library_path.display()))?
             .commit();
-        ParakeetTDT::from_pretrained(model_directory, None)
+        SpeechModel::load(model_directory)
             .map(Self)
             .map_err(|error| {
                 anyhow!(t!(
@@ -524,15 +524,12 @@ impl Recognizer {
             return Ok(String::new());
         }
         let samples = resample::to_model_sample_rate(samples, sample_rate)?;
-        self.0
-            .transcribe_samples(samples, resample::MODEL_SAMPLE_RATE, 1, None)
-            .map(|result| result.text)
-            .map_err(|error| {
-                anyhow!(t!(
-                    "Could not transcribe the recording: {error}",
-                    error = error
-                ))
-            })
+        self.0.transcribe(samples).map_err(|error| {
+            anyhow!(t!(
+                "Could not transcribe the recording: {error}",
+                error = error
+            ))
+        })
     }
 }
 

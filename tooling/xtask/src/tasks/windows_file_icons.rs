@@ -12,9 +12,8 @@ use crate::workspace::load_workspace;
 const SYMBOLS_THEME: &str = "assets/icon_themes/symbols/icon_theme.json";
 const SYMBOLS_THEME_NAME: &str = "Symbols Light";
 const LOGO: &str = "assets/images/wu_logo.svg";
-const INSTALLER_SCRIPT: &str = "crates/wu/resources/windows/wu.iss";
+const ASSOCIATIONS: &str = "crates/wu/resources/windows/file-associations.iss";
 const OUTPUT_DIR: &str = "crates/wu/resources/windows/file_icons";
-const INSTALLED_DIR: &str = r"{app}\resources\file_icons";
 const GENERIC_ICON: &str = "document";
 const SIZES: [u32; 6] = [16, 24, 32, 48, 64, 256];
 const SMALLEST_SIZE_WITH_BADGE: u32 = 32;
@@ -64,14 +63,23 @@ pub struct WindowsFileIconsArgs {}
 
 #[derive(Deserialize)]
 struct IconThemeFamily {
+    #[serde(default)]
+    file_stems_by_icon: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    file_suffixes_by_icon: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    file_icons: BTreeMap<String, IconDefinition>,
     themes: Vec<IconTheme>,
 }
 
 #[derive(Deserialize)]
 struct IconTheme {
     name: String,
+    #[serde(default)]
     file_stems: BTreeMap<String, String>,
+    #[serde(default)]
     file_suffixes: BTreeMap<String, String>,
+    #[serde(default)]
     file_icons: BTreeMap<String, IconDefinition>,
 }
 
@@ -84,78 +92,64 @@ pub fn run_windows_file_icons(_args: WindowsFileIconsArgs) -> Result<()> {
     let workspace = load_workspace()?;
     let root = workspace.workspace_root.as_std_path();
 
-    let theme_family: IconThemeFamily =
+    let mut theme_family: IconThemeFamily =
         serde_json_lenient::from_str(&fs::read_to_string(root.join(SYMBOLS_THEME))?)
             .context("failed to parse the Symbols icon theme")?;
-    let theme = theme_family
+    let mut theme = theme_family
         .themes
         .into_iter()
         .find(|theme| theme.name == SYMBOLS_THEME_NAME)
         .with_context(|| format!("icon theme {SYMBOLS_THEME_NAME:?} not found"))?;
 
-    let installer_path = root.join(INSTALLER_SCRIPT);
-    let installer = fs::read_to_string(&installer_path)?;
-    let extension_pattern = Regex::new(
-        r#"Subkey: "Software\\Classes\\\.([^\\"]+)\\OpenWithProgids"; ValueType: none"#,
-    )?;
-    let icon_by_extension: BTreeMap<String, String> = extension_pattern
-        .captures_iter(&installer)
-        .map(|captures| {
-            let extension = captures[1].to_string();
-            let icon = icon_for_extension(&extension, &theme);
-            (extension, icon)
-        })
-        .collect();
-    if icon_by_extension.is_empty() {
-        return Err(anyhow!("no file associations found in {INSTALLER_SCRIPT}"));
+    for (groups, entries) in [
+        (theme_family.file_stems_by_icon, &mut theme.file_stems),
+        (theme_family.file_suffixes_by_icon, &mut theme.file_suffixes),
+    ] {
+        for (icon, names) in groups {
+            for name in names {
+                entries.entry(name).or_insert_with(|| icon.clone());
+            }
+        }
+    }
+    theme_family.file_icons.append(&mut theme.file_icons);
+    theme.file_icons = theme_family.file_icons;
+
+    let association_path = root.join(ASSOCIATIONS);
+    let associations = fs::read_to_string(&association_path)?;
+    let file_type = Regex::new(r#"(?m)^(#expr FileType\("([^"]+)", "[^"]+", ")[^"]+"#)?;
+    let mut icons = BTreeSet::new();
+    let mut count = 0;
+    let updated = file_type.replace_all(&associations, |captures: &regex::Captures| {
+        let icon = icon_for_extension(&captures[2], &theme);
+        let entry = format!("{}{icon}", &captures[1]);
+        icons.insert(icon);
+        count += 1;
+        entry
+    });
+    if count == 0
+        || count
+            != associations
+                .lines()
+                .filter(|line| line.starts_with("#expr FileType("))
+                .count()
+    {
+        return Err(anyhow!("invalid file associations in {ASSOCIATIONS}"));
     }
 
     let logo = svg_body(&fs::read_to_string(root.join(LOGO))?)?;
-    let icons: BTreeSet<&String> = icon_by_extension.values().collect();
     let mut rendered_icons = Vec::new();
     for icon in &icons {
-        let glyph = if *icon == GENERIC_ICON {
+        let glyph = if icon == GENERIC_ICON {
             None
         } else {
             let definition = theme
                 .file_icons
-                .get(*icon)
+                .get(icon)
                 .with_context(|| format!("icon {icon:?} is not in the theme"))?;
             let glyph_path = root.join("assets").join(&definition.path);
             Some(svg_body(&fs::read_to_string(&glyph_path)?)?)
         };
         rendered_icons.push((icon, render_ico(glyph.as_ref(), &logo)?));
-    }
-
-    let default_icon_pattern = Regex::new(
-        r#"(?m)^Root: HKCU; Subkey: "Software\\Classes\\\{#RegValueName\}\.([^\\"]+)\\DefaultIcon";.*$"#,
-    )?;
-    let mut without_association = Vec::new();
-    let mut with_default_icon = BTreeSet::new();
-    let installer = default_icon_pattern.replace_all(&installer, |captures: &regex::Captures| {
-        let extension = &captures[1];
-        let Some(icon) = icon_by_extension.get(extension) else {
-            without_association.push(extension.to_string());
-            return captures[0].to_string();
-        };
-        with_default_icon.insert(extension.to_string());
-        format!(
-            r#"Root: HKCU; Subkey: "Software\Classes\{{#RegValueName}}.{extension}\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{INSTALLED_DIR}\{icon}.ico"; Tasks: associatewithfiles"#
-        )
-    });
-    if !without_association.is_empty() {
-        return Err(anyhow!(
-            "DefaultIcon entries without a file association: {without_association:?}"
-        ));
-    }
-    let without_default_icon: Vec<&String> = icon_by_extension
-        .keys()
-        .filter(|extension| !with_default_icon.contains(*extension))
-        .collect();
-    if !without_default_icon.is_empty() {
-        return Err(anyhow!(
-            "file associations without a DefaultIcon entry: {without_default_icon:?}"
-        ));
     }
 
     let output_dir = root.join(OUTPUT_DIR);
@@ -169,12 +163,12 @@ pub fn run_windows_file_icons(_args: WindowsFileIconsArgs) -> Result<()> {
     for (icon, ico) in rendered_icons {
         fs::write(output_dir.join(format!("{icon}.ico")), ico)?;
     }
-    fs::write(&installer_path, installer.as_ref())?;
+    fs::write(association_path, updated.as_ref())?;
 
     println!(
         "Wrote {} icons for {} file types to {OUTPUT_DIR}",
         icons.len(),
-        icon_by_extension.len()
+        count
     );
     Ok(())
 }

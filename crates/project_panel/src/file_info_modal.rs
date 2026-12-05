@@ -351,21 +351,9 @@ fn format_size(size: u64) -> String {
     t!(
         "{size} ({count} bytes)",
         size = format_file_size(size, true),
-        count = with_thousands_separators(size)
+        count = ui::utils::with_thousands_separators(size)
     )
     .to_string()
-}
-
-fn with_thousands_separators(value: u64) -> String {
-    let digits = value.to_string();
-    let mut result = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            result.push(',');
-        }
-        result.push(digit);
-    }
-    result
 }
 
 fn format_timestamp(timestamp: Option<OffsetDateTime>) -> String {

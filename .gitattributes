@@ -3,3 +3,7 @@
 
 # Ensure the WSL script always has LF line endings, even on Windows
 crates/wu/resources/windows/zed.sh text eol=lf
+
+vendor/encoding_rs/src/tables/*.bin binary
+vendor/encoding_rs/src/test_data/* -text
+vendor/psm/src/arch/wasm32.a binary

@@ -56,24 +56,9 @@ pub type ExtensionWorktree = Arc<dyn WorktreeDelegate>;
 pub type ExtensionKeyValueStore = Arc<dyn KeyValueStoreDelegate>;
 pub type ExtensionHttpResponseStream = Arc<Mutex<::http_client::Response<AsyncBody>>>;
 
-pub fn linker(executor: &BackgroundExecutor) -> &'static Linker<WasmState> {
-    static LINKER: OnceLock<Linker<WasmState>> = OnceLock::new();
-    LINKER.get_or_init(|| {
-        super::new_linker(executor, |linker| {
-            Extension::add_to_linker::<_, WasmState>(linker, |s| s)
-        })
-    })
-}
+extension_linker!();
 
-impl From<Command> for latest::Command {
-    fn from(value: Command) -> Self {
-        Self {
-            command: value.command,
-            args: value.args,
-            env: value.env,
-        }
-    }
-}
+convert_command!();
 
 impl From<SettingsLocation> for latest::SettingsLocation {
     fn from(value: SettingsLocation) -> Self {
@@ -90,27 +75,9 @@ impl From<SettingsLocation> for latest::SettingsLocation {
     }
 }
 
-impl From<LanguageServerInstallationStatus> for latest::LanguageServerInstallationStatus {
-    fn from(value: LanguageServerInstallationStatus) -> Self {
-        match value {
-            LanguageServerInstallationStatus::None => Self::None,
-            LanguageServerInstallationStatus::Downloading => Self::Downloading,
-            LanguageServerInstallationStatus::CheckingForUpdate => Self::CheckingForUpdate,
-            LanguageServerInstallationStatus::Failed(message) => Self::Failed(message),
-        }
-    }
-}
+convert_installation_status!();
 
-impl From<DownloadedFileType> for latest::DownloadedFileType {
-    fn from(value: DownloadedFileType) -> Self {
-        match value {
-            DownloadedFileType::Gzip => Self::Gzip,
-            DownloadedFileType::GzipTar => Self::GzipTar,
-            DownloadedFileType::Zip => Self::Zip,
-            DownloadedFileType::Uncompressed => Self::Uncompressed,
-        }
-    }
-}
+convert_downloaded_file_type!();
 
 impl From<Range> for latest::Range {
     fn from(value: Range) -> Self {
@@ -130,14 +97,7 @@ impl From<CodeLabelSpan> for latest::CodeLabelSpan {
     }
 }
 
-impl From<CodeLabelSpanLiteral> for latest::CodeLabelSpanLiteral {
-    fn from(value: CodeLabelSpanLiteral) -> Self {
-        Self {
-            text: value.text,
-            highlight_name: value.highlight_name,
-        }
-    }
-}
+convert_label_literal!();
 
 impl From<CodeLabel> for latest::CodeLabel {
     fn from(value: CodeLabel) -> Self {
@@ -263,46 +223,7 @@ impl HostKeyValueStore for WasmState {
     }
 }
 
-impl HostWorktree for WasmState {
-    async fn id(&mut self, delegate: Resource<Arc<dyn WorktreeDelegate>>) -> wasmtime::Result<u64> {
-        latest::HostWorktree::id(self, delegate).await
-    }
-
-    async fn root_path(
-        &mut self,
-        delegate: Resource<Arc<dyn WorktreeDelegate>>,
-    ) -> wasmtime::Result<String> {
-        latest::HostWorktree::root_path(self, delegate).await
-    }
-
-    async fn read_text_file(
-        &mut self,
-        delegate: Resource<Arc<dyn WorktreeDelegate>>,
-        path: String,
-    ) -> wasmtime::Result<Result<String, String>> {
-        latest::HostWorktree::read_text_file(self, delegate, path).await
-    }
-
-    async fn shell_env(
-        &mut self,
-        delegate: Resource<Arc<dyn WorktreeDelegate>>,
-    ) -> wasmtime::Result<EnvVars> {
-        latest::HostWorktree::shell_env(self, delegate).await
-    }
-
-    async fn which(
-        &mut self,
-        delegate: Resource<Arc<dyn WorktreeDelegate>>,
-        binary_name: String,
-    ) -> wasmtime::Result<Option<String>> {
-        latest::HostWorktree::which(self, delegate, binary_name).await
-    }
-
-    async fn drop(&mut self, _worktree: Resource<Worktree>) -> wasmtime::Result<()> {
-        // We only ever hand out borrows of worktrees.
-        Ok(())
-    }
-}
+forward_worktree!();
 
 impl common::Host for WasmState {}
 

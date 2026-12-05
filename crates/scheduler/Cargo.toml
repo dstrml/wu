@@ -13,7 +13,8 @@ path = "src/scheduler.rs"
 doctest = false
 
 [features]
-test-support = []
+default = ["test-support"]
+test-support = ["dep:backtrace", "dep:rand"]
 # Allows `spawn_dedicated` to create real threads on wasm targets by spawning
 # web workers. Off by default because it requires shared-memory threading
 # (atomics + bulk-memory); wasm consumers without those build flags keep
@@ -27,13 +28,17 @@ wasm-threads = ["dep:wasm_thread", "flume/spin"]
 
 [dependencies]
 async-task.workspace = true
-backtrace.workspace = true
+backtrace = { workspace = true, optional = true }
 chrono.workspace = true
 flume.workspace = true
 futures.workspace = true
 parking_lot.workspace = true
-rand.workspace = true
+rand = { workspace = true, optional = true }
 web-time.workspace = true
+
+[dev-dependencies]
+backtrace.workspace = true
+rand.workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 # Forked because upstream is unmaintained and its worker bootstrap still calls

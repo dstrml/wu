@@ -3,6 +3,7 @@ Parts of this crate are adapted from code under the following license.
 MIT License
 
 Copyright (c) 2026 Wing
+Copyright (c) 2025 Enes Altun (Parakeet TDT inference and speech features, adapted from parakeet-rs 0.3.8)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -50,10 +51,9 @@ SHA-256 checks on both the archive and the extracted library.
 
 Libraries (Cargo dependencies, not copied into this crate)
 
-- parakeet-rs 0.3.8, MIT OR Apache-2.0, Copyright (c) 2025 Enes Altun
 - ort / ort-sys 2.0.0-rc.13, MIT OR Apache-2.0
 - libloading, ISC, used by ort to load ONNX Runtime at run time
-- tokenizers 0.23.2, Apache-2.0, with onig_sys 69.9.3 (MIT), which compiles
-  the Oniguruma C library (BSD-2-Clause) from source
+- matrixmultiply, MIT OR Apache-2.0
+- realfft, MIT
 - cpal 0.17.3, Apache-2.0
 - rubato 0.16.2, MIT

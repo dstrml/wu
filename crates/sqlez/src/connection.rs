@@ -255,6 +255,7 @@ impl Connection {
         }
     }
 
+    #[cfg(feature = "full")]
     pub(crate) fn with_write<T>(&self, callback: impl FnOnce(&Connection) -> T) -> T {
         *self.write.borrow_mut() = true;
         let result = callback(self);

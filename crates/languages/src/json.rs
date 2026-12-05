@@ -12,21 +12,12 @@ use language::{
     LspAdapterDelegate, LspInstaller, Toolchain,
 };
 use lsp::{LanguageServerBinary, LanguageServerName, Uri};
-use node_runtime::{NodeRuntime, VersionStrategy};
+use node_runtime::NodeRuntime;
 use project::lsp_store::language_server_settings;
-use semver::Version;
 use serde_json::{Value, json};
 use settings::SettingsLocation;
 use smol::fs;
-use std::{
-    borrow::Cow,
-    env::consts,
-    ffi::OsString,
-    future::Future,
-    path::{Path, PathBuf},
-    str::FromStr,
-    sync::Arc,
-};
+use std::{borrow::Cow, env::consts, future::Future, path::PathBuf, str::FromStr, sync::Arc};
 use task::{TaskTemplate, TaskTemplates, VariableName};
 use util::{
     ResultExt, fs::remove_matching, maybe, merge_json_value_into, paths::PathStyle,
@@ -131,117 +122,19 @@ impl ContextProvider for JsonTaskProvider {
     }
 }
 
-fn server_binary_arguments(server_path: &Path) -> Vec<OsString> {
-    vec![server_path.into(), "--stdio".into()]
-}
-
-pub struct JsonLspAdapter {
-    languages: Arc<LanguageRegistry>,
-    node: NodeRuntime,
-}
+pub(crate) type JsonLspAdapter = crate::npm::NpmLspAdapter<Arc<LanguageRegistry>>;
 
 impl JsonLspAdapter {
-    const PACKAGE_NAME: &str = "vscode-langservers-extracted";
-
     pub fn new(languages: Arc<LanguageRegistry>, node: NodeRuntime) -> Self {
-        Self { languages, node }
-    }
-}
-
-impl LspInstaller for JsonLspAdapter {
-    type BinaryVersion = Version;
-
-    async fn fetch_latest_server_version(
-        &self,
-        _: &Arc<dyn LspAdapterDelegate>,
-        _: bool,
-        _: &mut AsyncApp,
-    ) -> Result<Self::BinaryVersion> {
-        self.node
-            .npm_package_latest_version(Self::PACKAGE_NAME)
-            .await
-    }
-
-    async fn check_if_user_installed(
-        &self,
-        delegate: &Arc<dyn LspAdapterDelegate>,
-        _: Option<Toolchain>,
-        _: &AsyncApp,
-    ) -> Option<LanguageServerBinary> {
-        let path = delegate
-            .which("vscode-json-language-server".as_ref())
-            .await?;
-        let env = delegate.shell_env().await;
-
-        Some(LanguageServerBinary {
-            path,
-            env: Some(env),
-            arguments: vec!["--stdio".into()],
-        })
-    }
-
-    fn check_if_version_installed(
-        &self,
-        version: &Self::BinaryVersion,
-        container_dir: &PathBuf,
-        _: &Arc<dyn LspAdapterDelegate>,
-    ) -> impl Send + Future<Output = Option<LanguageServerBinary>> + use<> {
-        let node = self.node.clone();
-        let version = version.clone();
-        let container_dir = container_dir.clone();
-
-        async move {
-            let server_path = container_dir.join(SERVER_PATH);
-
-            let should_install_language_server = node
-                .should_install_npm_package(
-                    Self::PACKAGE_NAME,
-                    &server_path,
-                    &container_dir,
-                    VersionStrategy::Latest(&version),
-                )
-                .await;
-
-            if should_install_language_server {
-                None
-            } else {
-                Some(LanguageServerBinary {
-                    path: node.binary_path().await.ok()?,
-                    env: None,
-                    arguments: server_binary_arguments(&server_path),
-                })
-            }
+        Self {
+            node,
+            configuration: languages,
+            server: &crate::npm::NpmServer {
+                package: "vscode-langservers-extracted",
+                executable: "vscode-json-language-server",
+                script: SERVER_PATH,
+            },
         }
-    }
-
-    fn fetch_server_binary(
-        &self,
-        _latest_version: Self::BinaryVersion,
-        container_dir: PathBuf,
-        _: &Arc<dyn LspAdapterDelegate>,
-    ) -> impl Send + Future<Output = Result<LanguageServerBinary>> + use<> {
-        let node = self.node.clone();
-
-        async move {
-            let server_path = container_dir.join(SERVER_PATH);
-
-            node.npm_install_latest_packages(&container_dir, &[Self::PACKAGE_NAME])
-                .await?;
-
-            Ok(LanguageServerBinary {
-                path: node.binary_path().await?,
-                env: None,
-                arguments: server_binary_arguments(&server_path),
-            })
-        }
-    }
-
-    async fn cached_server_binary(
-        &self,
-        container_dir: PathBuf,
-        _: &dyn LspAdapterDelegate,
-    ) -> Option<LanguageServerBinary> {
-        get_cached_server_binary(container_dir, &self.node).await
     }
 }
 
@@ -282,7 +175,7 @@ impl LspAdapter for JsonLspAdapter {
             .unwrap_or_else(|| Cow::Borrowed(RelPath::empty()));
         let mut config = cx.update(|cx| {
             let schemas = json_schema_store::all_schema_file_associations(
-                &self.languages,
+                &self.configuration,
                 Some(SettingsLocation {
                     worktree_id: delegate.worktree_id(),
                     path: path_in_worktree.as_ref(),
@@ -395,26 +288,6 @@ fn json_schema_proxy_settings(proxy: Option<String>) -> Option<Value> {
             }
         })
     })
-}
-
-async fn get_cached_server_binary(
-    container_dir: PathBuf,
-    node: &NodeRuntime,
-) -> Option<LanguageServerBinary> {
-    maybe!(async {
-        let server_path = container_dir.join(SERVER_PATH);
-        anyhow::ensure!(
-            server_path.exists(),
-            "missing executable in directory {server_path:?}"
-        );
-        Ok(LanguageServerBinary {
-            path: node.binary_path().await?,
-            env: None,
-            arguments: server_binary_arguments(&server_path),
-        })
-    })
-    .await
-    .log_err()
 }
 
 #[cfg(test)]
