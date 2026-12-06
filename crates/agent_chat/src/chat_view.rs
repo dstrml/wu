@@ -28,6 +28,7 @@ use crate::{
 use agent_harness::{ToolCall, UserInputAnswer, UserInputQuestion, view};
 use i18n::{t, tc};
 use settings::{AgentChatSendKey, Settings as _};
+use gpui::AnyView;
 use gpui::Font;
 use theme_settings::ThemeSettings;
 use collections::{HashMap, HashSet};
@@ -145,6 +146,23 @@ struct SubagentRef {
     title: SharedString,
 }
 
+/// The transcript is drawn as its own cached view, so redraws that only touch the composer,
+/// the footer or the pane's tab bar (which animates while any chat works) reuse the laid-out
+/// rows instead of laying out every visible message again.
+struct TranscriptView {
+    chat: WeakEntity<ChatView>,
+    _observe_chat: Subscription,
+}
+
+impl Render for TranscriptView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.chat
+            .update(cx, |chat, cx| chat.render_transcript_frame(window, cx))
+            .log_err()
+            .unwrap_or_else(|| div().into_any_element())
+    }
+}
+
 pub struct ChatView {
     session: Entity<AgentSession>,
     subagent: Option<SubagentRef>,
@@ -160,6 +178,7 @@ pub struct ChatView {
     composer: Entity<Editor>,
     list: ListState,
     transcript: Transcript,
+    transcript_view: Entity<TranscriptView>,
     hovered_row: Option<Row>,
     frame_message_style: Option<MarkdownStyle>,
     scanned_entries: usize,
@@ -180,6 +199,7 @@ pub struct ChatView {
     expanded_errors: HashSet<usize>,
     expanded_questions: HashSet<String>,
     user_markdown: HashMap<usize, Entity<Markdown>>,
+    user_previews: HashMap<usize, Entity<Markdown>>,
     parse_watchers: HashMap<gpui::EntityId, Subscription>,
     selected_options: HashMap<String, Vec<String>>,
     question_pages: HashMap<String, usize>,
@@ -237,6 +257,8 @@ pub struct ChatView {
     _auto_advance: Task<()>,
     _poll_usage: Task<()>,
     _subscriptions: Vec<Subscription>,
+    #[cfg(test)]
+    pub(crate) rendered_rows: usize,
 }
 
 impl ChatView {
@@ -289,6 +311,11 @@ impl ChatView {
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW));
         list.set_follow_mode(FollowMode::Tail);
+        let chat = cx.entity();
+        let transcript_view = cx.new(|cx| TranscriptView {
+            chat: chat.downgrade(),
+            _observe_chat: cx.observe(&chat, |_, _, cx| cx.notify()),
+        });
         let diagrams = cx.new(|_| MermaidDiagrams::default());
         let images = image_viewer::ChatImageCache::new(cx);
         let subscriptions = vec![
@@ -352,6 +379,7 @@ impl ChatView {
             composer,
             list,
             transcript: Transcript::default(),
+            transcript_view,
             hovered_row: None,
             frame_message_style: None,
             scanned_entries: 0,
@@ -372,6 +400,7 @@ impl ChatView {
             expanded_errors: HashSet::default(),
             expanded_questions: HashSet::default(),
             user_markdown: HashMap::default(),
+            user_previews: HashMap::default(),
             parse_watchers: HashMap::default(),
             selected_options: HashMap::default(),
             question_pages: HashMap::default(),
@@ -429,6 +458,8 @@ impl ChatView {
             _auto_advance: Task::ready(()),
             _poll_usage: Task::ready(()),
             _subscriptions: subscriptions,
+            #[cfg(test)]
+            rendered_rows: 0,
         };
         view.pin_default_settings(cx);
         view.sync_answer_editors(window, cx);
@@ -1543,6 +1574,10 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        #[cfg(test)]
+        {
+            self.rendered_rows += 1;
+        }
         let Some(row) = self.transcript.rows.get(row_index).copied() else {
             return div().into_any_element();
         };
@@ -1582,7 +1617,11 @@ impl ChatView {
         };
         let content = match row.kind {
             RowKind::User(index) => {
-                let user_text = self.user_markdown(index, cx);
+                let user_text = if self.user_message_collapsed(index, cx) {
+                    self.user_preview(index, cx)
+                } else {
+                    self.user_markdown(index, cx)
+                };
                 let user_style = Self::user_style(self.message_style_for_frame(window, cx));
                 self.render_user_message(index, user_text, user_style, cx)
             }
@@ -1824,21 +1863,35 @@ impl ChatView {
         {
             return Some(markdown.clone());
         }
-        let markdown = cx.new(|cx| {
-            Markdown::new_with_options(
-                text,
-                None,
-                None,
-                MarkdownOptions {
-                    parse_links_only: true,
-                    parse_block_quotes: true,
-                    ..Default::default()
-                },
-                cx,
-            )
-        });
+        let markdown = cx.new(|cx| new_user_markdown(text, cx));
         self.highlight_new_message(index, &markdown, cx);
         self.user_markdown.insert(index, markdown.clone());
+        Some(markdown)
+    }
+
+    fn user_message_collapsed(&self, index: usize, cx: &App) -> bool {
+        match self.entries(cx).get(index) {
+            Some(Entry::User { text, .. }) => {
+                is_collapsible_user_text(text) && !self.expanded_users.contains(&index)
+            }
+            _ => false,
+        }
+    }
+
+    // Clipping the full message would still lay out every line of it on each frame.
+    fn user_preview(&mut self, index: usize, cx: &mut Context<Self>) -> Option<Entity<Markdown>> {
+        let preview = match self.entries(cx).get(index) {
+            Some(Entry::User { text, .. }) => collapsed_user_text(text).to_string(),
+            _ => return None,
+        };
+        if let Some(markdown) = self.user_previews.get(&index)
+            && markdown.read(cx).source().as_ref() == preview.as_str()
+        {
+            return Some(markdown.clone());
+        }
+        let markdown = cx.new(|cx| new_user_markdown(preview.into(), cx));
+        self.highlight_new_message(index, &markdown, cx);
+        self.user_previews.insert(index, markdown.clone());
         Some(markdown)
     }
 
@@ -1871,9 +1924,7 @@ impl ChatView {
         let attachments = attachments.clone();
         let editable =
             self.subagent.is_none() && self.session.read(cx).editable_message() == Some(index);
-        let line_count = text.lines().count();
-        let collapsible =
-            line_count > USER_COLLAPSED_LINES || text.chars().count() > USER_COLLAPSE_CHARS;
+        let collapsible = is_collapsible_user_text(&text);
         let expanded = self.expanded_users.contains(&index);
         let collapsed = collapsible && !expanded;
         let group: SharedString = format!("agent-user-{index}").into();
@@ -3078,6 +3129,39 @@ fn code_text_style(cx: &App) -> TextStyleRefinement {
     }
 }
 
+fn new_user_markdown(text: SharedString, cx: &mut Context<Markdown>) -> Markdown {
+    Markdown::new_with_options(
+        text,
+        None,
+        None,
+        MarkdownOptions {
+            parse_links_only: true,
+            parse_block_quotes: true,
+            ..Default::default()
+        },
+        cx,
+    )
+}
+
+fn is_collapsible_user_text(text: &str) -> bool {
+    text.lines().nth(USER_COLLAPSED_LINES).is_some()
+        || text.chars().nth(USER_COLLAPSE_CHARS).is_some()
+}
+
+/// Enough of a collapsed message to fill its visible lines even when they wrap; the bubble clips
+/// whatever is left.
+fn collapsed_user_text(text: &str) -> &str {
+    let lines_end = text
+        .match_indices('\n')
+        .nth(USER_COLLAPSED_LINES - 1)
+        .map_or(text.len(), |(index, _)| index);
+    let text = text.get(..lines_end).unwrap_or(text);
+    text.char_indices()
+        .nth(USER_COLLAPSE_CHARS * 2)
+        .and_then(|(index, _)| text.get(..index))
+        .unwrap_or(text)
+}
+
 fn render_diagram(diagram: Diagram, view: WeakEntity<ChatView>) -> AnyElement {
     let Diagram::Ready {
         image,
@@ -4015,14 +4099,6 @@ impl ChatView {
     }
 
     fn begin_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self
-            .hovered_row
-            .is_some_and(|row| !self.painted_rows.borrow().contains_key(&row))
-        {
-            self.hovered_row = None;
-        }
-        self.painted_rows.borrow_mut().clear();
-        self.frame_message_style = None;
         self.ensure_background_tick(cx);
         if !self.has_rendered {
             self.has_rendered = true;
@@ -4037,16 +4113,38 @@ impl ChatView {
         self.refresh_diagrams(cx);
         self.release_dropped_diagram_images(window, cx);
         self.observe_todo(cx);
+    }
+
+    // A frame that reuses the cached transcript paints no rows, so the row bookkeeping and the
+    // image cache's frame count only advance when the transcript itself is drawn.
+    fn render_transcript_frame(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self
+            .hovered_row
+            .is_some_and(|row| !self.painted_rows.borrow().contains_key(&row))
+        {
+            self.hovered_row = None;
+        }
+        self.painted_rows.borrow_mut().clear();
+        self.frame_message_style = None;
         self.images
             .update(cx, |images, cx| images.start_frame(window, cx));
+        self.render_transcript(cx).into_any_element()
+    }
+
+    fn cached_transcript(&self) -> impl IntoElement {
+        AnyView::from(self.transcript_view.clone())
+            .cached(StyleRefinement::default().flex_1().min_h_0())
     }
 
     fn render_transcript(&self, cx: &Context<Self>) -> impl IntoElement {
         let container = self.container_bounds.clone();
         div()
             .relative()
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .child(
                 canvas(
                     move |bounds, _, _| container.set(Some(bounds)),
@@ -4099,7 +4197,7 @@ impl ChatView {
                     .child(message),
             );
         }
-        root.child(self.render_with_side_pane(self.render_transcript(cx).into_any_element(), cx))
+        root.child(self.render_with_side_pane(self.cached_transcript().into_any_element(), cx))
     }
 }
 
@@ -4175,7 +4273,7 @@ impl Render for ChatView {
         };
         let chat = v_flex()
             .size_full()
-            .child(self.render_transcript(cx))
+            .child(self.cached_transcript())
             .child(
                 h_flex().w_full().justify_center().child(
                     v_flex()
@@ -5830,5 +5928,67 @@ mod tests {
                 Some(Entry::User { text, .. }) if text.as_ref() == "/nothing-like-this"
             ))
         });
+    }
+
+    #[test]
+    fn collapsed_messages_keep_only_their_first_lines() {
+        let many_lines: String = (0..50).map(|line| format!("line {line}\n")).collect();
+        assert_eq!(
+            collapsed_user_text(&many_lines),
+            "line 0\nline 1\nline 2\nline 3\nline 4"
+        );
+        let one_long_line = "é".repeat(10_000);
+        assert_eq!(
+            collapsed_user_text(&one_long_line).chars().count(),
+            USER_COLLAPSE_CHARS * 2
+        );
+        assert_eq!(collapsed_user_text("short"), "short");
+    }
+
+    #[gpui::test]
+    async fn a_collapsed_message_lays_out_only_its_preview(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+            editor::init(cx);
+        });
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let store = new_store(directory.path(), cx);
+        store.update(cx, |store, _| store.skip_plan_usage());
+        let project = project::Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let session = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
+        });
+        let pasted: String = (0..3000).map(|line| format!("log line {line}\n")).collect();
+        crate::session::tests::feed_user(&session, &pasted, cx);
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ChatView::new(
+                session.clone(),
+                store.clone(),
+                project,
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(900.)));
+        cx.run_until_parked();
+        let (preview, full_shown) = view.read_with(cx, |view, cx| {
+            (
+                view.user_previews
+                    .get(&0)
+                    .map(|markdown| markdown.read(cx).source().to_string()),
+                view.user_markdown.contains_key(&0),
+            )
+        });
+        let preview = preview.expect("the collapsed message shows a preview");
+        assert_eq!(preview.lines().count(), USER_COLLAPSED_LINES);
+        assert!(!full_shown, "the whole message is not laid out while collapsed");
+
+        view.update(cx, |view, cx| {
+            view.expanded_users.insert(0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(view.read_with(cx, |view, _| view.user_markdown.contains_key(&0)));
     }
 }

@@ -400,7 +400,9 @@ impl<V: View> Element for ViewElement<V> {
                             return (None, element_state);
                         }
 
-                        let refreshing = mem::replace(&mut window.refreshing, true);
+                        // Cached views nested inside this one stay reusable: they are invalidated
+                        // by their own notifications, like the panes of the workspace, rather than
+                        // whenever an ancestor redraws.
                         let prepaint_start = window.prepaint_index();
                         let (mut element, accessed_entities) = cx.detect_accessed_entities(|cx| {
                             let mut element = self
@@ -415,7 +417,6 @@ impl<V: View> Element for ViewElement<V> {
                         });
 
                         let prepaint_end = window.prepaint_index();
-                        window.refreshing = refreshing;
 
                         (
                             Some(element),
@@ -503,5 +504,98 @@ pub struct EmptyView;
 impl Render for EmptyView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         Empty
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        Context, Entity, Render, StyleRefinement, TestAppContext, Window, div, prelude::*, px,
+        size,
+    };
+    use std::{cell::Cell, rc::Rc};
+
+    struct RootView {
+        outer: Entity<OuterView>,
+    }
+
+    struct OuterView {
+        inner: Entity<InnerView>,
+        renders: Rc<Cell<usize>>,
+    }
+
+    struct InnerView {
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for RootView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(self.outer.clone().cached(StyleRefinement::default().size_full()))
+        }
+    }
+
+    impl Render for OuterView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .size_full()
+                .child(self.inner.clone().cached(StyleRefinement::default().size_full()))
+        }
+    }
+
+    impl Render for InnerView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn test_cached_view_inside_a_redrawn_cached_view_is_reused(cx: &mut TestAppContext) {
+        let outer_renders = Rc::new(Cell::new(0));
+        let inner_renders = Rc::new(Cell::new(0));
+        let window = cx.open_window(size(px(100.), px(100.)), {
+            let outer_renders = outer_renders.clone();
+            let inner_renders = inner_renders.clone();
+            move |_, cx| {
+                let inner = cx.new(|_| InnerView {
+                    renders: inner_renders,
+                });
+                let outer = cx.new(|_| OuterView {
+                    inner,
+                    renders: outer_renders,
+                });
+                RootView { outer }
+            }
+        });
+        cx.run_until_parked();
+        let (outer, inner) = window
+            .update(cx, |root, _, cx| {
+                (root.outer.clone(), root.outer.read(cx).inner.clone())
+            })
+            .unwrap();
+        assert_eq!((outer_renders.get(), inner_renders.get()), (1, 1));
+
+        outer.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(
+            (outer_renders.get(), inner_renders.get()),
+            (2, 1),
+            "the inner view is reused when only its ancestor redraws"
+        );
+
+        inner.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert_eq!(inner_renders.get(), 2);
+
+        window.update(cx, |_, window, _| window.refresh()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            (outer_renders.get(), inner_renders.get()),
+            (4, 3),
+            "a window refresh still redraws every cached view"
+        );
     }
 }

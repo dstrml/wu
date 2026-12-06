@@ -40,6 +40,20 @@ impl ChatView {
         }
     }
 
+    fn message_markdowns(&self, entry: usize, cx: &App) -> Vec<Entity<Markdown>> {
+        match self.entries(cx).get(entry) {
+            Some(Entry::Assistant { markdown, .. }) => vec![markdown.clone()],
+            Some(Entry::User { .. }) => self
+                .user_markdown
+                .get(&entry)
+                .into_iter()
+                .chain(self.user_previews.get(&entry))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// User messages get their text element on first render, after the search may have run.
     pub(super) fn highlight_new_message(
         &mut self,
@@ -50,10 +64,13 @@ impl ChatView {
         let Some(start) = self.search.matches.iter().position(|found| found.entry == entry) else {
             return;
         };
+        // A collapsed message's preview only holds the start of its text.
+        let source_len = markdown.read(cx).source().len();
         let ranges: Vec<_> = self.search.matches[start..]
             .iter()
             .take_while(|found| found.entry == entry)
             .map(|found| found.range.clone())
+            .filter(|range| range.end <= source_len)
             .collect();
         let active = self
             .search
@@ -128,27 +145,12 @@ impl SearchableItem for ChatView {
         self.search.matches = matches.to_vec();
         self.search.active = active_match_index;
         self.clear_search_highlights(cx);
-        let mut start = 0;
-        while let Some(first) = matches.get(start) {
-            let end = start
-                + matches[start..]
-                    .iter()
-                    .take_while(|found| found.entry == first.entry)
-                    .count();
-            if let Some(markdown) = self.message_markdown(first.entry, cx) {
-                let ranges = matches[start..end]
-                    .iter()
-                    .map(|found| found.range.clone())
-                    .collect::<Vec<_>>();
-                let active = active_match_index
-                    .filter(|active| (start..end).contains(active))
-                    .map(|active| active - start);
-                markdown.update(cx, |markdown, cx| {
-                    markdown.set_search_highlights(ranges, active, cx)
-                });
-                self.search.highlighted.push(markdown);
+        let mut entries: Vec<usize> = matches.iter().map(|found| found.entry).collect();
+        entries.dedup();
+        for entry in entries {
+            for markdown in self.message_markdowns(entry, cx) {
+                self.highlight_new_message(entry, &markdown, cx);
             }
-            start = end;
         }
         cx.notify();
     }
@@ -166,6 +168,7 @@ impl SearchableItem for ChatView {
                 _ => None,
             })
             .chain(self.user_markdown.values())
+            .chain(self.user_previews.values())
             .find(|markdown| markdown.focus_handle(cx).is_focused(window))
             .and_then(|markdown| markdown.read(cx).selected_source().map(str::to_owned))
             .filter(|selected| !selected.contains('\n'))
