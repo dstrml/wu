@@ -1262,47 +1262,6 @@ mod tests {
         assert!(panel_open(&setup, cx));
     }
 
-    #[gpui::test]
-    async fn the_shown_chat_keeps_its_transcript_while_another_tab_works(
-        cx: &mut TestAppContext,
-    ) {
-        let (setup, cx) = setup(cx).await;
-        let shown = open_tab(&setup, cx);
-        let busy = open_tab(&setup, cx);
-        dock(&setup, &shown, cx);
-        dock(&setup, &busy, cx);
-        let shown_session = shown.read_with(cx, |chat, _| chat.session().clone());
-        crate::session::tests::feed_user(&shown_session, "What changed?", cx);
-        let panel_pane = setup.panel.read_with(cx, |panel, _| panel.pane.clone());
-        panel_pane.update_in(cx, |pane, window, cx| {
-            let index = pane.index_for_item(&shown).expect("the chat is docked");
-            pane.activate_item(index, true, false, window, cx)
-        });
-        let busy_session = busy.read_with(cx, |chat, _| chat.session().clone());
-        crate::session::tests::feed_events(
-            &busy_session,
-            vec![agent_harness::AgentEvent::TextDelta {
-                text: "Working on it".into(),
-            }],
-            cx,
-        );
-        cx.run_until_parked();
-        assert!(panel_open(&setup, cx));
-        let rows_before = shown.read_with(cx, |chat, _| chat.rendered_rows);
-
-        // The working tab's spinner redraws the pane's tab bar several times a second.
-        for _ in 0..12 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(100));
-            cx.run_until_parked();
-        }
-        assert_eq!(
-            shown.read_with(cx, |chat, _| chat.rendered_rows),
-            rows_before,
-            "the shown chat reuses its laid-out rows"
-        );
-    }
-
     #[test]
     fn a_single_saved_chat_from_before_tabs_still_restores() {
         assert_eq!(

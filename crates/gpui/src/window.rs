@@ -2524,11 +2524,7 @@ impl Window {
     }
 
     /// Schedule the current view to re-render at the next multiple of `interval` on the
-    /// app's shared animation clock.
-    ///
-    /// Requests for the same interval share one timer per window and wake together, so any
-    /// number of throttled animations cost one frame per tick. Timers measured from each
-    /// render would drift apart and wake the window once per animation instead.
+    /// app's shared animation clock, so requests with the same interval wake together.
     pub fn request_animation_frame_after(&self, interval: Duration, cx: &App) {
         let view = self.current_view();
         let interval_nanos = interval.as_nanos().max(1);
@@ -2542,12 +2538,14 @@ impl Window {
             interval_nanos,
             tick,
         };
-        let mut throttled_frames = self.throttled_frames.borrow_mut();
-        let views = throttled_frames.entry(key).or_default();
-        let timer_running = !views.is_empty();
-        views.insert(view);
-        if timer_running {
-            return;
+        {
+            let mut throttled_frames = self.throttled_frames.borrow_mut();
+            let views = throttled_frames.entry(key).or_default();
+            let timer_running = !views.is_empty();
+            views.insert(view);
+            if timer_running {
+                return;
+            }
         }
         let deadline = cx.synced_animation_epoch
             + Duration::from_nanos(u64::try_from(tick * interval_nanos).unwrap_or(u64::MAX));

@@ -28,7 +28,6 @@ use crate::{
 use agent_harness::{ToolCall, UserInputAnswer, UserInputQuestion, view};
 use i18n::{t, tc};
 use settings::{AgentChatSendKey, Settings as _};
-use gpui::AnyView;
 use gpui::Font;
 use theme_settings::ThemeSettings;
 use collections::{HashMap, HashSet};
@@ -146,23 +145,6 @@ struct SubagentRef {
     title: SharedString,
 }
 
-/// The transcript is drawn as its own cached view, so redraws that only touch the composer,
-/// the footer or the pane's tab bar (which animates while any chat works) reuse the laid-out
-/// rows instead of laying out every visible message again.
-struct TranscriptView {
-    chat: WeakEntity<ChatView>,
-    _observe_chat: Subscription,
-}
-
-impl Render for TranscriptView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.chat
-            .update(cx, |chat, cx| chat.render_transcript_frame(window, cx))
-            .log_err()
-            .unwrap_or_else(|| div().into_any_element())
-    }
-}
-
 pub struct ChatView {
     session: Entity<AgentSession>,
     subagent: Option<SubagentRef>,
@@ -178,7 +160,6 @@ pub struct ChatView {
     composer: Entity<Editor>,
     list: ListState,
     transcript: Transcript,
-    transcript_view: Entity<TranscriptView>,
     hovered_row: Option<Row>,
     frame_message_style: Option<MarkdownStyle>,
     scanned_entries: usize,
@@ -257,8 +238,6 @@ pub struct ChatView {
     _auto_advance: Task<()>,
     _poll_usage: Task<()>,
     _subscriptions: Vec<Subscription>,
-    #[cfg(test)]
-    pub(crate) rendered_rows: usize,
 }
 
 impl ChatView {
@@ -311,11 +290,6 @@ impl ChatView {
         .detach();
         let list = ListState::new(0, ListAlignment::Top, px(LIST_OVERDRAW));
         list.set_follow_mode(FollowMode::Tail);
-        let chat = cx.entity();
-        let transcript_view = cx.new(|cx| TranscriptView {
-            chat: chat.downgrade(),
-            _observe_chat: cx.observe(&chat, |_, _, cx| cx.notify()),
-        });
         let diagrams = cx.new(|_| MermaidDiagrams::default());
         let images = image_viewer::ChatImageCache::new(cx);
         let subscriptions = vec![
@@ -379,7 +353,6 @@ impl ChatView {
             composer,
             list,
             transcript: Transcript::default(),
-            transcript_view,
             hovered_row: None,
             frame_message_style: None,
             scanned_entries: 0,
@@ -458,8 +431,6 @@ impl ChatView {
             _auto_advance: Task::ready(()),
             _poll_usage: Task::ready(()),
             _subscriptions: subscriptions,
-            #[cfg(test)]
-            rendered_rows: 0,
         };
         view.pin_default_settings(cx);
         view.sync_answer_editors(window, cx);
@@ -1574,10 +1545,6 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        #[cfg(test)]
-        {
-            self.rendered_rows += 1;
-        }
         let Some(row) = self.transcript.rows.get(row_index).copied() else {
             return div().into_any_element();
         };
@@ -1617,11 +1584,7 @@ impl ChatView {
         };
         let content = match row.kind {
             RowKind::User(index) => {
-                let user_text = if self.user_message_collapsed(index, cx) {
-                    self.user_preview(index, cx)
-                } else {
-                    self.user_markdown(index, cx)
-                };
+                let user_text = self.user_text_to_draw(index, cx);
                 let user_style = Self::user_style(self.message_style_for_frame(window, cx));
                 self.render_user_message(index, user_text, user_style, cx)
             }
@@ -1867,6 +1830,19 @@ impl ChatView {
         self.highlight_new_message(index, &markdown, cx);
         self.user_markdown.insert(index, markdown.clone());
         Some(markdown)
+    }
+
+    fn user_text_to_draw(
+        &mut self,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Markdown>> {
+        let full_text = self.user_markdown(index, cx);
+        if self.user_message_collapsed(index, cx) {
+            self.user_preview(index, cx)
+        } else {
+            full_text
+        }
     }
 
     fn user_message_collapsed(&self, index: usize, cx: &App) -> bool {
@@ -3148,8 +3124,7 @@ fn is_collapsible_user_text(text: &str) -> bool {
         || text.chars().nth(USER_COLLAPSE_CHARS).is_some()
 }
 
-/// Enough of a collapsed message to fill its visible lines even when they wrap; the bubble clips
-/// whatever is left.
+// Long enough to fill the collapsed bubble even when its lines wrap.
 fn collapsed_user_text(text: &str) -> &str {
     let lines_end = text
         .match_indices('\n')
@@ -4099,6 +4074,14 @@ impl ChatView {
     }
 
     fn begin_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .hovered_row
+            .is_some_and(|row| !self.painted_rows.borrow().contains_key(&row))
+        {
+            self.hovered_row = None;
+        }
+        self.painted_rows.borrow_mut().clear();
+        self.frame_message_style = None;
         self.ensure_background_tick(cx);
         if !self.has_rendered {
             self.has_rendered = true;
@@ -4113,38 +4096,16 @@ impl ChatView {
         self.refresh_diagrams(cx);
         self.release_dropped_diagram_images(window, cx);
         self.observe_todo(cx);
-    }
-
-    // A frame that reuses the cached transcript paints no rows, so the row bookkeeping and the
-    // image cache's frame count only advance when the transcript itself is drawn.
-    fn render_transcript_frame(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if self
-            .hovered_row
-            .is_some_and(|row| !self.painted_rows.borrow().contains_key(&row))
-        {
-            self.hovered_row = None;
-        }
-        self.painted_rows.borrow_mut().clear();
-        self.frame_message_style = None;
         self.images
             .update(cx, |images, cx| images.start_frame(window, cx));
-        self.render_transcript(cx).into_any_element()
-    }
-
-    fn cached_transcript(&self) -> impl IntoElement {
-        AnyView::from(self.transcript_view.clone())
-            .cached(StyleRefinement::default().flex_1().min_h_0())
     }
 
     fn render_transcript(&self, cx: &Context<Self>) -> impl IntoElement {
         let container = self.container_bounds.clone();
         div()
             .relative()
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .child(
                 canvas(
                     move |bounds, _, _| container.set(Some(bounds)),
@@ -4197,7 +4158,7 @@ impl ChatView {
                     .child(message),
             );
         }
-        root.child(self.render_with_side_pane(self.cached_transcript().into_any_element(), cx))
+        root.child(self.render_with_side_pane(self.render_transcript(cx).into_any_element(), cx))
     }
 }
 
@@ -4273,7 +4234,7 @@ impl Render for ChatView {
         };
         let chat = v_flex()
             .size_full()
-            .child(self.cached_transcript())
+            .child(self.render_transcript(cx))
             .child(
                 h_flex().w_full().justify_center().child(
                     v_flex()
@@ -5972,23 +5933,24 @@ mod tests {
         });
         cx.simulate_resize(gpui::size(px(900.), px(900.)));
         cx.run_until_parked();
-        let (preview, full_shown) = view.read_with(cx, |view, cx| {
-            (
-                view.user_previews
-                    .get(&0)
-                    .map(|markdown| markdown.read(cx).source().to_string()),
-                view.user_markdown.contains_key(&0),
-            )
-        });
-        let preview = preview.expect("the collapsed message shows a preview");
-        assert_eq!(preview.lines().count(), USER_COLLAPSED_LINES);
-        assert!(!full_shown, "the whole message is not laid out while collapsed");
+        let drawn_source = |cx: &mut VisualTestContext| {
+            view.update(cx, |view, cx| {
+                view.user_text_to_draw(0, cx)
+                    .map(|markdown| markdown.read(cx).source().to_string())
+            })
+            .expect("the message has text to draw")
+        };
+        assert_eq!(drawn_source(cx).lines().count(), USER_COLLAPSED_LINES);
+        assert!(
+            view.read_with(cx, |view, _| view.user_markdown.contains_key(&0)),
+            "search can still reach the whole message while it is collapsed"
+        );
 
         view.update(cx, |view, cx| {
             view.expanded_users.insert(0);
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(view.read_with(cx, |view, _| view.user_markdown.contains_key(&0)));
+        assert_eq!(drawn_source(cx), pasted);
     }
 }

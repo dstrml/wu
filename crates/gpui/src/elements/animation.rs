@@ -572,7 +572,11 @@ mod tests {
     impl Render for ThrottledAnimationsTestView {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
             *self.renders.borrow_mut() += 1;
-            let throttled = || Animation::new(Duration::from_secs(1)).repeat().with_max_fps(10.);
+            let throttled = || {
+                Animation::new(Duration::from_secs(1))
+                    .repeat()
+                    .with_max_fps(10.)
+            };
             div()
                 .size_full()
                 .child(div().with_animation("first", throttled(), |this, _| this))
@@ -968,9 +972,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn test_throttled_animations_started_apart_share_one_frame_per_tick(
-        cx: &mut TestAppContext,
-    ) {
+    fn test_throttled_animations_started_apart_share_one_frame_per_tick(cx: &mut TestAppContext) {
         let renders = Rc::new(RefCell::new(0));
         let window = cx.open_window(size(px(100.), px(100.)), {
             let renders = renders.clone();
@@ -994,7 +996,11 @@ mod tests {
             *renders.borrow_mut() = 0;
             cx.executor().advance_clock(Duration::from_millis(100));
             cx.run_until_parked();
-            assert_eq!(*renders.borrow(), 1, "both animations wake on the same tick");
+            assert_eq!(
+                *renders.borrow(),
+                1,
+                "both animations wake on the same tick"
+            );
         }
     }
 
