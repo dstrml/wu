@@ -6,7 +6,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## 1.7.0 - 2026-12-06
 
-- Notify users on Wu <1.1.17 to manually reinstall once.
+- Notify users on Wu <1.1.17 to manually update once.
 - Fix files dragged in from another app being ignored.
 - Fix Claude chat turns looking finished after a steer while the agent is still working.
 - Send Ctrl+S and Ctrl+T to the terminal on Windows and Linux.
