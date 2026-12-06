@@ -4,6 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+## 1.7.0 - 2026-12-06
+
 - Notify users on Wu <1.1.17 to manually reinstall once.
 - Fix files dragged in from another app being ignored.
 - Fix Claude chat turns looking finished after a steer while the agent is still working.
