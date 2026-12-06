@@ -2907,6 +2907,15 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_selected_solo_diff(false, window, cx);
+    }
+
+    fn open_selected_solo_diff(
+        &mut self,
+        keep_panel_focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         maybe!({
             let entry = self
                 .entries
@@ -2915,8 +2924,16 @@ impl GitPanel {
                 .clone();
             let repository = self.active_repository.clone()?;
 
-            SoloDiffView::open_or_focus(entry, repository, self.workspace.clone(), window, cx)
-                .detach_and_notify_err(self.workspace.clone(), window, cx);
+            let open =
+                SoloDiffView::open_or_focus(entry, repository, self.workspace.clone(), window, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                open.await?;
+                if keep_panel_focused {
+                    this.update_in(cx, |this, window, cx| this.focus_handle.focus(window, cx))?;
+                }
+                anyhow::Ok(())
+            })
+            .detach_and_notify_err(self.workspace.clone(), window, cx);
 
             Some(())
         });
@@ -2994,7 +3011,7 @@ impl GitPanel {
                 self.focus_handle.focus(window, cx);
             }
             GitPanelClickBehavior::FileDiff => {
-                self.open_solo_diff(&Default::default(), window, cx);
+                self.open_selected_solo_diff(true, window, cx);
             }
             GitPanelClickBehavior::ViewFile => {
                 self.view_file(&Default::default(), window, cx);
@@ -13066,6 +13083,74 @@ mod tests {
             assert_eq!(panel.total_staged_count(), panel.entry_count);
             assert!(panel.has_unstaged_changes());
             assert!(panel.primary_changes_action_stages());
+        });
+    }
+
+    #[gpui::test]
+    async fn test_file_diff_click_keeps_panel_focused(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/project"),
+            json!({
+                ".git": {},
+                "changed.rs": "changed content",
+            }),
+        )
+        .await;
+        fs.set_status_for_repo(
+            path!("/project/.git").as_ref(),
+            &[(
+                "changed.rs",
+                TrackedStatus {
+                    index_status: StatusCode::Unmodified,
+                    worktree_status: StatusCode::Modified,
+                }
+                .into(),
+            )],
+        );
+
+        let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .git_panel
+                        .get_or_insert_default()
+                        .entry_primary_click_action = Some(GitPanelClickBehavior::FileDiff);
+                })
+            });
+        });
+        cx.run_until_parked();
+
+        let panel = workspace.update_in(cx, GitPanel::new);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_panel(panel.clone(), window, cx);
+            workspace.open_panel::<GitPanel>(window, cx);
+        });
+        await_git_panel_entries(&panel, cx).await;
+
+        panel.update_in(cx, |panel, window, cx| {
+            panel.selected_entry = panel.entries.iter().position(|entry| {
+                entry
+                    .status_entry()
+                    .is_some_and(|entry| entry.repo_path == repo_path("changed.rs"))
+            });
+            panel.open_selected_entry_on_click(false, window, cx);
+        });
+        cx.run_until_parked();
+
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.active_item_as::<SoloDiffView>(cx).is_some());
+        });
+        panel.update_in(cx, |panel, window, cx| {
+            assert!(panel.focus_handle.contains_focused(window, cx));
         });
     }
 

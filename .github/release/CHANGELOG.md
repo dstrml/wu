@@ -4,6 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Fix Cmd+Delete not discarding a file diff in the git panel.
+
 ## 1.7.0 - 2026-12-06
 
 - Notify users on Wu <1.1.17 installed outside the default folder to manually update once.
