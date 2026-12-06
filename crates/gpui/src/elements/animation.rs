@@ -1,5 +1,5 @@
 use scheduler::Instant;
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{rc::Rc, time::Duration};
 
 use crate::{
     AnyElement, App, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
@@ -63,9 +63,9 @@ impl Animation {
     }
 
     /// Limit how often this animation re-renders. Instead of re-rendering on
-    /// every frame, the animation schedules its next render `1 / max_fps`
-    /// seconds after the current one. Values that are not finite and positive
-    /// are ignored.
+    /// every frame, the animation re-renders on ticks `1 / max_fps` seconds
+    /// apart, shared by every throttled animation in the window. Values that
+    /// are not finite and positive are ignored.
     pub fn with_max_fps(mut self, max_fps: f32) -> Self {
         self.max_fps = Some(max_fps);
         self
@@ -234,9 +234,6 @@ impl<E: IntoElement + 'static> IntoElement for AnimationElement<E> {
 struct AnimationState {
     start: Instant,
     animation_ix: usize,
-    /// Whether a throttled re-render (see [`Animation::with_max_fps`]) is
-    /// already scheduled, so overlapping renders don't stack extra timers.
-    delayed_frame_pending: Rc<Cell<bool>>,
 }
 
 struct SpringElementState {
@@ -402,7 +399,6 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             let mut state = state.unwrap_or_else(|| AnimationState {
                 start: Instant::now(),
                 animation_ix: 0,
-                delayed_frame_pending: Rc::new(Cell::new(false)),
             });
             let (animation_ix, delta, done) = if cx.reduce_motion() {
                 let animation_ix = self.animations.len() - 1;
@@ -451,19 +447,10 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
             if !done {
                 match self.animations[animation_ix].max_fps {
                     Some(max_fps) if max_fps.is_finite() && max_fps > 0.0 => {
-                        if !state.delayed_frame_pending.get() {
-                            state.delayed_frame_pending.set(true);
-                            let delayed_frame_pending = state.delayed_frame_pending.clone();
-                            let view = window.current_view();
-                            let interval = Duration::from_secs_f32(1.0 / max_fps);
-                            window
-                                .spawn(cx, async move |cx| {
-                                    cx.background_executor().timer(interval).await;
-                                    delayed_frame_pending.set(false);
-                                    cx.update(move |_, cx| cx.notify(view)).ok();
-                                })
-                                .detach();
-                        }
+                        window.request_animation_frame_after(
+                            Duration::from_secs_f32(1.0 / max_fps),
+                            cx,
+                        );
                     }
                     _ => window.request_animation_frame(),
                 }
@@ -575,6 +562,24 @@ mod tests {
         show_second: bool,
         first_deltas: Rc<RefCell<Vec<f32>>>,
         second_deltas: Rc<RefCell<Vec<f32>>>,
+    }
+
+    struct ThrottledAnimationsTestView {
+        show_second: bool,
+        renders: Rc<RefCell<usize>>,
+    }
+
+    impl Render for ThrottledAnimationsTestView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            *self.renders.borrow_mut() += 1;
+            let throttled = || Animation::new(Duration::from_secs(1)).repeat().with_max_fps(10.);
+            div()
+                .size_full()
+                .child(div().with_animation("first", throttled(), |this, _| this))
+                .when(self.show_second, |this| {
+                    this.child(div().with_animation("second", throttled(), |this, _| this))
+                })
+        }
     }
 
     struct SpringAnimationTestView {
@@ -960,6 +965,37 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(105));
         cx.run_until_parked();
         assert_deltas_approx_eq(&[0.0, 0.105, 0.21]);
+    }
+
+    #[gpui::test]
+    fn test_throttled_animations_started_apart_share_one_frame_per_tick(
+        cx: &mut TestAppContext,
+    ) {
+        let renders = Rc::new(RefCell::new(0));
+        let window = cx.open_window(size(px(100.), px(100.)), {
+            let renders = renders.clone();
+            move |_, _| ThrottledAnimationsTestView {
+                show_second: false,
+                renders,
+            }
+        });
+        cx.run_until_parked();
+
+        cx.executor().advance_clock(Duration::from_millis(30));
+        window
+            .update(cx, |view, _, cx| {
+                view.show_second = true;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        for _ in 0..5 {
+            *renders.borrow_mut() = 0;
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            assert_eq!(*renders.borrow(), 1, "both animations wake on the same tick");
+        }
     }
 
     #[gpui::test]

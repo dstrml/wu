@@ -731,6 +731,12 @@ pub struct DismissEvent;
 
 type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ThrottledFrameKey {
+    interval_nanos: u128,
+    tick: u128,
+}
+
 pub(crate) type AnyMouseListener =
     Box<dyn FnMut(&dyn Any, DispatchPhase, &mut Window, &mut App) + 'static>;
 
@@ -1280,6 +1286,7 @@ pub struct Window {
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
+    throttled_frames: Rc<RefCell<FxHashMap<ThrottledFrameKey, FxHashSet<EntityId>>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
@@ -1986,6 +1993,7 @@ impl Window {
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
+            throttled_frames: Rc::default(),
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
@@ -2513,6 +2521,52 @@ impl Window {
     pub fn request_animation_frame(&self) {
         let entity = self.current_view();
         self.on_next_frame(move |_, cx| cx.notify(entity));
+    }
+
+    /// Schedule the current view to re-render at the next multiple of `interval` on the
+    /// app's shared animation clock.
+    ///
+    /// Requests for the same interval share one timer per window and wake together, so any
+    /// number of throttled animations cost one frame per tick. Timers measured from each
+    /// render would drift apart and wake the window once per animation instead.
+    pub fn request_animation_frame_after(&self, interval: Duration, cx: &App) {
+        let view = self.current_view();
+        let interval_nanos = interval.as_nanos().max(1);
+        let now = cx.background_executor().now();
+        let tick = now
+            .saturating_duration_since(cx.synced_animation_epoch)
+            .as_nanos()
+            / interval_nanos
+            + 1;
+        let key = ThrottledFrameKey {
+            interval_nanos,
+            tick,
+        };
+        let mut throttled_frames = self.throttled_frames.borrow_mut();
+        let views = throttled_frames.entry(key).or_default();
+        let timer_running = !views.is_empty();
+        views.insert(view);
+        if timer_running {
+            return;
+        }
+        let deadline = cx.synced_animation_epoch
+            + Duration::from_nanos(u64::try_from(tick * interval_nanos).unwrap_or(u64::MAX));
+        let delay = deadline.saturating_duration_since(now);
+        let throttled_frames = self.throttled_frames.clone();
+        self.spawn(cx, async move |cx| {
+            cx.background_executor().timer(delay).await;
+            let views = throttled_frames
+                .borrow_mut()
+                .remove(&key)
+                .unwrap_or_default();
+            cx.update(move |_, cx| {
+                for view in views {
+                    cx.notify(view);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
