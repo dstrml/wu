@@ -1854,7 +1854,6 @@ impl ChatView {
         }
     }
 
-    // Clipping the full message would still lay out every line of it on each frame.
     fn user_preview(&mut self, index: usize, cx: &mut Context<Self>) -> Option<Entity<Markdown>> {
         let preview = match self.entries(cx).get(index) {
             Some(Entry::User { text, .. }) => collapsed_user_text(text).to_string(),
@@ -3124,7 +3123,6 @@ fn is_collapsible_user_text(text: &str) -> bool {
         || text.chars().nth(USER_COLLAPSE_CHARS).is_some()
 }
 
-// Long enough to fill the collapsed bubble even when its lines wrap.
 fn collapsed_user_text(text: &str) -> &str {
     let lines_end = text
         .match_indices('\n')

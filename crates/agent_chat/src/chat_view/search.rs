@@ -64,7 +64,6 @@ impl ChatView {
         let Some(start) = self.search.matches.iter().position(|found| found.entry == entry) else {
             return;
         };
-        // A collapsed message's preview only holds the start of its text.
         let source_len = markdown.read(cx).source().len();
         let ranges: Vec<_> = self.search.matches[start..]
             .iter()
