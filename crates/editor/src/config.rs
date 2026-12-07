@@ -25,6 +25,10 @@ impl Editor {
         cx.notify();
     }
 
+    pub fn text_style_refinement(&self) -> Option<&TextStyleRefinement> {
+        self.text_style_refinement.as_ref()
+    }
+
     pub fn set_text_style_refinement(&mut self, style: TextStyleRefinement) {
         self.text_style_refinement = Some(style);
     }

@@ -27,7 +27,7 @@ use crate::{
 };
 use agent_harness::{ToolCall, UserInputAnswer, UserInputQuestion, view};
 use i18n::{t, tc};
-use settings::{AgentChatSendKey, Settings as _};
+use settings::{AgentChatSendKey, Settings as _, SettingsStore};
 use gpui::Font;
 use theme_settings::ThemeSettings;
 use collections::{HashMap, HashSet};
@@ -60,7 +60,7 @@ use theme::ActiveTheme as _;
 use util::ResultExt as _;
 use ui::{
     Icon, IconName, IconSize, Label, PopoverMenu, PopoverMenuHandle,
-    Tooltip, prelude::*,
+    Tooltip, prelude::*, utils::WithRemSize,
 };
 use std::time::Instant;
 use gpui::ExternalPaths;
@@ -162,6 +162,8 @@ pub struct ChatView {
     transcript: Transcript,
     hovered_row: Option<Row>,
     frame_message_style: Option<MarkdownStyle>,
+    chat_font_family: Option<SharedString>,
+    chat_font_size: Option<Pixels>,
     scanned_entries: usize,
     scanned_regroups: usize,
     scanned_tail: Option<(gpui::EntityId, usize)>,
@@ -267,6 +269,7 @@ impl ChatView {
             editor.set_placeholder_text(&t!("Ask the agent. @ for files, / for commands"), window, cx);
             editor.set_bar_cursor_width(px(1.), cx);
             editor.set_text_style_refinement(TextStyleRefinement {
+                font_family: AgentChatSettings::get_global(cx).font_family.clone(),
                 font_size: Some(ui(14.).into()),
                 line_height: Some(ui(22.75).into()),
                 ..Default::default()
@@ -337,7 +340,11 @@ impl ChatView {
                 this.track_diagram_images(cx);
                 cx.notify();
             }),
+            cx.observe_global::<SettingsStore>(|this, cx| this.sync_chat_font(cx)),
         ];
+        let chat_settings = AgentChatSettings::get_global(cx);
+        let chat_font_family = chat_settings.font_family.clone();
+        let chat_font_size = chat_settings.font_size;
         let mut view = Self {
             session,
             subagent,
@@ -355,6 +362,8 @@ impl ChatView {
             transcript: Transcript::default(),
             hovered_row: None,
             frame_message_style: None,
+            chat_font_family,
+            chat_font_size,
             scanned_entries: 0,
             scanned_regroups: 0,
             scanned_tail: None,
@@ -485,6 +494,31 @@ impl ChatView {
         }
     }
 
+    fn sync_chat_font(&mut self, cx: &mut Context<Self>) {
+        let settings = AgentChatSettings::get_global(cx);
+        let font_family = settings.font_family.clone();
+        let font_size = settings.font_size;
+        if font_family == self.chat_font_family && font_size == self.chat_font_size {
+            return;
+        }
+        if font_family != self.chat_font_family {
+            for editor in std::iter::once(&self.composer)
+                .chain(self.answer_editors.values().map(|(editor, _)| editor))
+            {
+                editor.update(cx, |editor, cx| {
+                    let mut style = editor.text_style_refinement().cloned().unwrap_or_default();
+                    style.font_family = font_family.clone();
+                    editor.set_text_style_refinement(style);
+                    cx.notify();
+                });
+            }
+        }
+        self.chat_font_family = font_family;
+        self.chat_font_size = font_size;
+        self.list.remeasure();
+        cx.notify();
+    }
+
     fn schedule_search_refresh(&mut self, cx: &mut Context<Self>) {
         if self.search.is_empty() || self.search_refresh_pending {
             return;
@@ -552,6 +586,7 @@ impl ChatView {
                 };
                 editor.set_placeholder_text(&placeholder, window, cx);
                 editor.set_text_style_refinement(TextStyleRefinement {
+                    font_family: AgentChatSettings::get_global(cx).font_family.clone(),
                     font_size: Some(ui(font_size).into()),
                     line_height: Some(ui(line_height).into()),
                     ..Default::default()
@@ -1019,7 +1054,12 @@ impl ChatView {
     fn message_style(window: &Window, cx: &App) -> MarkdownStyle {
         let colors = cx.theme().colors();
         let accent = accent(cx);
+        let chat_settings = AgentChatSettings::get_global(cx);
+        let font_scale = chat_settings.font_scale(cx);
         let mut style = MarkdownStyle::themed(MarkdownFont::Editor, window, cx);
+        if let Some(font_family) = chat_settings.font_family.clone() {
+            style.base_text_style.font_family = font_family;
+        }
         style.base_text_style.font_size = ui(14.).into();
         style.base_text_style.line_height = ui(22.).into();
         style.base_text_style.color = colors.text;
@@ -1051,8 +1091,8 @@ impl ChatView {
         code_block.padding.top = Some(px(10.).into());
         code_block.padding.bottom = Some(px(10.).into());
         code_block.text = TextStyleRefinement {
-            font_size: Some(px(12.5).into()),
-            line_height: Some(px(18.).into()),
+            font_size: Some(px(12.5 * font_scale).into()),
+            line_height: Some(px(18. * font_scale).into()),
             ..code_text_style(cx)
         };
         style.code_block = code_block;
@@ -1086,9 +1126,10 @@ impl ChatView {
 
     fn thought_style(window: &Window, cx: &App) -> MarkdownStyle {
         let faint = text_faint(cx);
+        let line_height = px(OUTPUT_LINE_HEIGHT * AgentChatSettings::get_global(cx).font_scale(cx));
         let mut style = Self::message_style(window, cx);
         style.base_text_style.font_size = ui(THOUGHT_BODY_SIZE).into();
-        style.base_text_style.line_height = px(OUTPUT_LINE_HEIGHT).into();
+        style.base_text_style.line_height = line_height.into();
         // Markdown body text inherits its size from the container, not from base_text_style.
         style.container_style.text.font_size = Some(ui(THOUGHT_BODY_SIZE).into());
         style.base_text_style.color = faint;
@@ -1113,7 +1154,7 @@ impl ChatView {
         code_block.margin.bottom = Some(px(OUTPUT_LINE_HEIGHT).into());
         code_block.text = TextStyleRefinement {
             font_size: Some(ui(THOUGHT_CODE_SIZE).into()),
-            line_height: Some(px(OUTPUT_LINE_HEIGHT).into()),
+            line_height: Some(line_height.into()),
             color: Some(faint),
             ..code_text_style(cx)
         };
@@ -1121,7 +1162,7 @@ impl ChatView {
         let heading = || {
             Some(TextStyleRefinement {
                 font_size: Some(ui(THOUGHT_BODY_SIZE).into()),
-                line_height: Some(px(OUTPUT_LINE_HEIGHT).into()),
+                line_height: Some(line_height.into()),
                 font_weight: Some(FontWeight::SEMIBOLD),
                 color: Some(faint),
                 ..Default::default()
@@ -3092,6 +3133,27 @@ pub(crate) fn code_font(cx: &App) -> Font {
     ThemeSettings::get_global(cx).buffer_font.clone()
 }
 
+fn with_chat_font(content: AnyElement, cx: &App) -> AnyElement {
+    let settings = AgentChatSettings::get_global(cx);
+    let content = match settings.font_family.clone() {
+        Some(font_family) => v_flex()
+            .size_full()
+            .font_family(font_family)
+            .child(content)
+            .into_any_element(),
+        None => content,
+    };
+    match settings.font_size {
+        Some(font_size) => WithRemSize::new(font_size)
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(content)
+            .into_any_element(),
+        None => content,
+    }
+}
+
 fn code_text_style(cx: &App) -> TextStyleRefinement {
     let font = code_font(cx);
     TextStyleRefinement {
@@ -4156,7 +4218,8 @@ impl ChatView {
                     .child(message),
             );
         }
-        root.child(self.render_with_side_pane(self.render_transcript(cx).into_any_element(), cx))
+        let transcript = with_chat_font(self.render_transcript(cx).into_any_element(), cx);
+        root.child(self.render_with_side_pane(transcript, cx))
     }
 }
 
@@ -4214,7 +4277,7 @@ impl Render for ChatView {
                 this.dictation_key_up(event, cx)
             }));
         if is_new_chat {
-            let new_chat = self.render_new_chat(window, cx).into_any_element();
+            let new_chat = with_chat_font(self.render_new_chat(window, cx), cx);
             return root
                 .child(self.render_with_side_pane(new_chat, cx))
                 .into_any_element();
@@ -4247,7 +4310,8 @@ impl Render for ChatView {
                         .child(div().pt(px(8.)).child(self.render_footer(cx))),
                 ),
             );
-        root.child(self.render_with_side_pane(chat.into_any_element(), cx))
+        let chat = with_chat_font(chat.into_any_element(), cx);
+        root.child(self.render_with_side_pane(chat, cx))
             .into_any_element()
     }
 }
@@ -4459,7 +4523,7 @@ mod tests {
         AcceptCommand, AgentKind, DismissCommands, SelectNextCommand, SelectPreviousCommand,
         session::tests::{new_store, run_until},
     };
-    use gpui::{KeyBinding, TestAppContext, VisualTestContext};
+    use gpui::{KeyBinding, TestAppContext, UpdateGlobal as _, VisualTestContext};
     use project::FakeFs;
 
     fn bind_composer_keys(cx: &mut TestAppContext) {
@@ -5485,6 +5549,88 @@ mod tests {
         cx.simulate_click(point(px(4.), px(4.)), gpui::Modifiers::none());
         cx.run_until_parked();
         assert!(!view.read_with(cx, |view, _| view.model_picker.is_deployed()));
+    }
+
+    #[gpui::test]
+    async fn chat_font_settings_restyle_open_chats(cx: &mut TestAppContext) {
+        use agent_harness::AgentEvent;
+        cx.update(|cx| {
+            workspace::AppState::test(cx);
+            editor::init(cx);
+        });
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let store = new_store(directory.path(), cx);
+        store.update(cx, |store, _| store.skip_plan_usage());
+        let project = project::Project::test(FakeFs::new(cx.executor()), [], cx).await;
+        let session = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
+        });
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            ChatView::new(
+                session.clone(),
+                store.clone(),
+                project,
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        });
+        crate::session::tests::feed_events(
+            &session,
+            vec![AgentEvent::TextDelta {
+                text: "A short reply.".into(),
+            }],
+            cx,
+        );
+        let set_chat_font =
+            |font_family: &str, font_size: Option<f32>, cx: &mut VisualTestContext| {
+                cx.update(|_, cx| {
+                    SettingsStore::update_global(cx, |store, cx| {
+                        store.update_user_settings(cx, |content| {
+                            let agent_chat = content.agent_chat.get_or_insert_default();
+                            agent_chat.font_family = Some(font_family.to_string().into());
+                            agent_chat.font_size = font_size.map(Into::into);
+                        })
+                    })
+                });
+            };
+        let measure = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            view.read_with(cx, |view, cx| {
+                let composer_font = view
+                    .composer
+                    .read(cx)
+                    .text_style_refinement()
+                    .and_then(|style| style.font_family.clone());
+                let reply_height = view
+                    .list
+                    .bounds_for_item(0)
+                    .map(|bounds| bounds.size.height);
+                (composer_font, reply_height)
+            })
+        };
+
+        let (composer_font, default_height) = measure(cx);
+        assert_eq!(composer_font, None);
+        assert!(default_height.is_some());
+
+        set_chat_font("Georgia", Some(30.), cx);
+        let (composer_font, height) = measure(cx);
+        assert_eq!(composer_font, Some("Georgia".into()));
+        assert!(
+            height > default_height,
+            "{height:?} should exceed {default_height:?}"
+        );
+
+        set_chat_font(" ", None, cx);
+        assert_eq!(
+            measure(cx),
+            (None, default_height),
+            "a blank font family means the UI font"
+        );
     }
 
     #[gpui::test]

@@ -551,6 +551,8 @@
   "The external program to run.": "要运行的外部程序。",
   "The font fallbacks to use for rendering in text buffers.": "在文本缓冲区中渲染时使用的后备字体。",
   "The font fallbacks to use for rendering in the UI.": "在界面中渲染时使用的后备字体。",
+  "The font family for agent chats. Code keeps the buffer font.\nFalls back to the UI font family if unset.": "智能体对话使用的字体族。代码仍使用缓冲区字体。未设置时使用界面字体族。",
+  "The font size for agent chats.\nFalls back to the UI font size if unset.": "智能体对话使用的字号。未设置时使用界面字号。",
   "The font size to use for rendering in the markdown preview.\nFalls back to the UI font size if unset.": "在 Markdown 预览中渲染时使用的字号。未设置时使用界面字号。",
   "The function key": "fn 键",
   "The granularity of one 'step' in the stepping requests `next`, `stepIn`, `stepOut`, and `stepBack`.": "单步请求 `next`、`stepIn`、`stepOut` 和 `stepBack` 中每一“步”的粒度。",
