@@ -23,14 +23,16 @@ if ! which minio > /dev/null; then
         brew install minio/stable/minio
     elif command -v apt > /dev/null; then
         echo "minio not found. Installing via apt from https://dl.min.io/server/minio/release/linux-amd64/minio.deb"
-        wget -q https://dl.min.io/server/minio/release/linux-amd64/minio.deb -O /tmp/minio.deb
-        $maysudo apt install /tmp/minio.deb
-        rm -f /tmp/minio.deb
+        minio_deb=$(mktemp --suffix=.deb)
+        wget -q https://dl.min.io/server/minio/release/linux-amd64/minio.deb -O "$minio_deb"
+        $maysudo apt install "$minio_deb"
+        rm -f "$minio_deb"
     elif command -v dnf > /dev/null; then
         echo "minio not found. Installing via dnf from https://dl.min.io/server/minio/release/linux-amd64/minio.rpm"
-        wget -q https://dl.min.io/server/minio/release/linux-amd64/minio.rpm -O /tmp/minio.rpm
-        $maysudo dnf install /tmp/minio.rpm
-        rm -f /tmp/minio.rpm
+        minio_rpm=$(mktemp --suffix=.rpm)
+        wget -q https://dl.min.io/server/minio/release/linux-amd64/minio.rpm -O "$minio_rpm"
+        $maysudo dnf install "$minio_rpm"
+        rm -f "$minio_rpm"
     else
         echo "No supported package manager found (brew, apt, or dnf)"
         exit 1

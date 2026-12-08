@@ -148,9 +148,10 @@ if [[ -n "${MACOS_CERTIFICATE:-}" && -n "${MACOS_CERTIFICATE_PASSWORD:-}" ]]; th
     security unlock-keychain -p "$MACOS_CERTIFICATE_PASSWORD" zed.keychain
     # Calling set-keychain-settings without `-t` disables the auto-lock timeout
     security set-keychain-settings zed.keychain
-    echo "$MACOS_CERTIFICATE" | base64 --decode > /tmp/zed-certificate.p12
-    security import /tmp/zed-certificate.p12 -k zed.keychain -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-    rm /tmp/zed-certificate.p12
+    cert_file=$(mktemp -t zed-certificate.XXXXXX.p12)
+    echo "$MACOS_CERTIFICATE" | base64 --decode > "$cert_file"
+    security import "$cert_file" -k zed.keychain -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+    rm -f "$cert_file"
     security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$MACOS_CERTIFICATE_PASSWORD" zed.keychain
 
     function cleanup() {
