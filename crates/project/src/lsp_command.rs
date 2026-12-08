@@ -3277,13 +3277,7 @@ impl LspCommand for GetCompletions {
                         let range = range_for_token
                             .get_or_insert_with(|| {
                                 let offset = self.position.to_offset(&snapshot);
-                                let (range, kind) = snapshot
-                                    .surrounding_word(offset, Some(CharScopeContext::Completion));
-                                let range = if kind == Some(CharKind::Word) {
-                                    range
-                                } else {
-                                    offset..offset
-                                };
+                                let range = completion_replace_range(&snapshot, offset);
 
                                 snapshot.anchor_before(range.start)
                                     ..snapshot.anchor_after(range.end)
@@ -6145,5 +6139,47 @@ fn process_full_diagnostics_report(
                 registration_id,
             });
         }
+    }
+}
+
+fn completion_replace_range(snapshot: &BufferSnapshot, offset: usize) -> Range<usize> {
+    let (range, kind) = snapshot.surrounding_word(offset, Some(CharScopeContext::Completion));
+    if kind == Some(CharKind::Word) {
+        return range;
+    }
+
+    let classifier = snapshot
+        .char_classifier_at(offset)
+        .scope_context(Some(CharScopeContext::Completion));
+    let mut start = offset;
+    for ch in snapshot.reversed_chars_at(offset).take(128) {
+        if classifier.kind(ch) == CharKind::Word && ch != '\n' {
+            start -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    start..offset
+}
+
+#[cfg(test)]
+mod tests {
+    use super::completion_replace_range;
+    use gpui::{AppContext, TestAppContext};
+    use language::Buffer;
+
+    #[gpui::test]
+    fn test_completion_replace_range_walks_back_to_word(cx: &mut TestAppContext) {
+        let buffer = cx.new(|cx| Buffer::local("const x = 1;\nif", cx));
+        let snapshot = buffer.read_with(cx, |buffer, _| buffer.snapshot());
+        let offset = snapshot.len();
+        assert_eq!(completion_replace_range(&snapshot, offset), 13..15);
+
+        let empty_offset = 12;
+        assert_eq!(
+            completion_replace_range(&snapshot, empty_offset),
+            empty_offset..empty_offset
+        );
     }
 }
