@@ -150,7 +150,7 @@ find_libs() {
 }
 
 mkdir -p "${wu_dir}/lib"
-rm -rf "${wu_dir}/lib/*"
+rm -rf "${wu_dir}/lib/"*
 cp $(find_libs) "${wu_dir}/lib"
 
 # Icons
