@@ -913,6 +913,7 @@ impl VsCodeSettings {
                 }),
             minimum_contrast: None,
             option_as_meta: self.read_bool("terminal.integrated.macOptionIsMeta"),
+            send_keybindings_to_shell: self.read_bool("terminal.integrated.sendKeybindingsToShell"),
             project: self.project_terminal_settings_content(),
             scrollbar: None,
             scroll_multiplier: None,

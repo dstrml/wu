@@ -6924,7 +6924,7 @@ fn terminal_page() -> SettingsPage {
         ]
     }
 
-    fn behavior_settings_section() -> [SettingsPageItem; 6] {
+    fn behavior_settings_section() -> [SettingsPageItem; 7] {
         [
             SettingsPageItem::SectionHeader(n!("Behavior Settings")),
             SettingsPageItem::SettingItem(SettingItem {
@@ -6940,6 +6940,30 @@ fn terminal_page() -> SettingsPage {
                             .terminal
                             .get_or_insert_default()
                             .option_as_meta = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Send Keybindings To Shell"),
+                description: n!(
+                    "Whether to forward Ctrl+<key> shortcuts directly to the terminal shell instead of handling them as workspace keybindings."
+                ),
+                field: Box::new(SettingField {
+                    json_path: Some("terminal.send_keybindings_to_shell"),
+                    pick: |settings_content| {
+                        settings_content
+                            .terminal
+                            .as_ref()?
+                            .send_keybindings_to_shell
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .terminal
+                            .get_or_insert_default()
+                            .send_keybindings_to_shell = value;
                     },
                 }),
                 metadata: None,

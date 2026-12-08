@@ -158,6 +158,11 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: false
     pub option_as_meta: Option<bool>,
+    /// Whether to forward Ctrl+<key> shortcuts directly to the terminal shell
+    /// instead of handling them as workspace keybindings.
+    ///
+    /// Default: false
+    pub send_keybindings_to_shell: Option<bool>,
     /// Whether or not selecting text in the terminal will automatically
     /// copy to the system clipboard.
     ///
@@ -242,7 +247,8 @@ crate::fallible_options::flattened_deserialize!(TerminalSettingsContent {
     sections: { project },
     options: {
         font_size, font_family, font_fallbacks, line_height, font_features, font_weight,
-        cursor_shape, blinking, alternate_scroll, option_as_meta, copy_on_select,
+        cursor_shape, blinking, alternate_scroll, option_as_meta, send_keybindings_to_shell,
+        copy_on_select,
         keep_selection_on_copy, open_links_in_mouse_mode, button, dock, starts_open, flexible,
         default_width, default_height, max_scroll_history_lines, scroll_multiplier, toolbar,
         scrollbar, minimum_contrast, show_count_badge, bell,

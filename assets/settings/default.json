@@ -1762,6 +1762,9 @@
     //  2. Make the option keys behave as a 'meta' key, e.g. for emacs
     //         "option_as_meta": true,
     "option_as_meta": false,
+    // Whether to forward Ctrl+<key> shortcuts directly to the terminal shell
+    // instead of handling them as workspace keybindings.
+    "send_keybindings_to_shell": false,
     // Whether or not selecting text in the terminal will automatically
     // copy to the system clipboard.
     "copy_on_select": false,
