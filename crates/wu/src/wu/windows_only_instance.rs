@@ -7,7 +7,10 @@ use release_channel::app_identifier;
 use util::ResultExt;
 use windows::{
     Win32::{
-        Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GENERIC_WRITE, GetLastError, HANDLE},
+        Foundation::{
+            CloseHandle, ERROR_ALREADY_EXISTS, ERROR_BROKEN_PIPE, ERROR_MORE_DATA, GENERIC_WRITE,
+            GetLastError, HANDLE,
+        },
         Storage::FileSystem::{
             CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_MODE, OPEN_EXISTING,
             PIPE_ACCESS_INBOUND, ReadFile, WriteFile,
@@ -106,13 +109,42 @@ fn retrieve_message_from_pipe(pipe: HANDLE) -> anyhow::Result<String> {
     message
 }
 
+const MAX_PIPE_MESSAGE_BYTES: usize = 64 * 1024;
+
 fn retrieve_message_from_pipe_inner(pipe: HANDLE) -> anyhow::Result<String> {
-    let mut buffer = [0u8; 128];
-    unsafe {
-        ReadFile(pipe, Some(&mut buffer), None, None)?;
+    let mut message = Vec::new();
+    let mut chunk = [0u8; 1024];
+
+    loop {
+        let mut bytes_read = 0u32;
+        let result = unsafe { ReadFile(pipe, Some(&mut chunk), Some(&mut bytes_read), None) };
+        let read_len = bytes_read as usize;
+        if read_len > 0 {
+            let remaining = MAX_PIPE_MESSAGE_BYTES.saturating_sub(message.len());
+            anyhow::ensure!(
+                read_len <= remaining,
+                "pipe message exceeds {MAX_PIPE_MESSAGE_BYTES} bytes"
+            );
+            message.extend_from_slice(&chunk[..read_len]);
+        }
+
+        match result {
+            Ok(()) => break,
+            Err(error) if error.code() == ERROR_MORE_DATA.to_hresult() => continue,
+            Err(error) if error.code() == ERROR_BROKEN_PIPE.to_hresult() => break,
+            Err(error) => return Err(error.into()),
+        }
     }
-    let message = std::ffi::CStr::from_bytes_until_nul(&buffer)?;
-    Ok(message.to_string_lossy().into_owned())
+
+    Ok(decode_pipe_message(&message))
+}
+
+fn decode_pipe_message(bytes: &[u8]) -> String {
+    let trimmed = match bytes.iter().position(|&byte| byte == 0) {
+        Some(nul_index) => &bytes[..nul_index],
+        None => bytes,
+    };
+    String::from_utf8_lossy(trimmed).into_owned()
 }
 
 // This part of code is mostly from crates/cli/src/main.rs
@@ -226,8 +258,26 @@ fn write_message_to_instance_pipe(message: &[u8]) -> anyhow::Result<()> {
             FILE_FLAGS_AND_ATTRIBUTES::default(),
             None,
         )?;
-        WriteFile(pipe, Some(message), None, None)?;
+        let mut written = 0;
+        while written < message.len() {
+            let mut bytes_written = 0u32;
+            WriteFile(pipe, Some(&message[written..]), Some(&mut bytes_written), None)?;
+            anyhow::ensure!(bytes_written > 0, "wrote 0 bytes to instance pipe");
+            written += bytes_written as usize;
+        }
         CloseHandle(pipe)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_pipe_message;
+
+    #[test]
+    fn test_decode_pipe_message_handles_long_and_nul_terminated() {
+        assert_eq!(decode_pipe_message(b"wu-cli://abc\0\0"), "wu-cli://abc");
+        let long_url = format!("wu-cli://{}", "a".repeat(300));
+        assert_eq!(decode_pipe_message(long_url.as_bytes()), long_url);
+    }
 }
