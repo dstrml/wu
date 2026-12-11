@@ -9,6 +9,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Fix SSH connections failing when GitHub rate-limits.
 - Fix extensions not finding programs on Windows when `PATH` is lowercase.
 - Handle apostrophes in Windows install path.
+- Fix saving files on sshfs-win drives.
 
 ## 1.7.0 - 2026-12-06
 
