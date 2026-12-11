@@ -7381,6 +7381,23 @@ impl Workspace {
             )
     }
 
+    /// Keeps toasts off the bottom dock, where a terminal's prompt sits.
+    fn toast_bottom_offset(&self, window: &Window, cx: &App) -> Pixels {
+        const TOAST_CLEARANCE: Pixels = px(80.);
+
+        if self.zoomed.is_some() {
+            return Pixels::ZERO;
+        }
+        let dock = self.bottom_dock.read(cx);
+        let dock_height = dock
+            .visible_panel()
+            .and_then(|panel| dock.stored_panel_size(panel.as_ref(), window, cx))
+            .unwrap_or_default();
+        dock_height
+            .min(self.bounds.size.height - TOAST_CLEARANCE)
+            .max(Pixels::ZERO)
+    }
+
     fn render_dock(
         &self,
         position: DockPosition,
@@ -8225,6 +8242,7 @@ impl Render for Workspace {
             .map(|(_, notification)| notification.entity_id())
             .collect::<Vec<_>>();
         let bottom_dock_layout = WorkspaceSettings::get_global(cx).bottom_dock_layout;
+        let toast_bottom_offset = self.toast_bottom_offset(window, cx);
 
         let pane_render_context = PaneRenderContext {
             active_pane: &self.active_pane,
@@ -8711,7 +8729,15 @@ impl Render for Workspace {
                     .when(self.status_bar_visible(cx), |parent| {
                         parent.child(self.status_bar.clone())
                     })
-                    .child(self.toast_layer.clone()),
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .bottom(toast_bottom_offset)
+                            .child(self.toast_layer.clone()),
+                    ),
             )
     }
 }
@@ -18304,6 +18330,59 @@ mod tests {
                 Some(first_panel.entity_id()),
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_toasts_stay_above_the_open_bottom_dock(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        let panel = workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
+            workspace.add_panel(panel.clone(), window, cx);
+            panel
+        });
+        let workspace_bounds = Bounds::new(point(px(0.), px(0.)), size(px(1000.), px(400.)));
+        let toast_bottom_offset = |cx: &mut VisualTestContext| {
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.bounds = workspace_bounds;
+                workspace.toast_bottom_offset(window, cx)
+            })
+        };
+        let panel_height = panel.read_with(cx, |panel, _| panel.default_size);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            if workspace.bottom_dock().read(cx).is_open() {
+                workspace.toggle_dock(DockPosition::Bottom, window, cx);
+            }
+        });
+        assert_eq!(toast_bottom_offset(cx), Pixels::ZERO);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.toggle_dock(DockPosition::Bottom, window, cx);
+        });
+        assert_eq!(toast_bottom_offset(cx), panel_height);
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.bounds = workspace_bounds;
+            workspace.resize_bottom_dock(px(380.), window, cx);
+        });
+        assert_eq!(
+            toast_bottom_offset(cx),
+            px(320.),
+            "a tall panel still leaves room for the toast"
+        );
+
+        panel.update(cx, |_, cx| cx.emit(PanelEvent::ZoomIn));
+        cx.run_until_parked();
+        assert_eq!(
+            toast_bottom_offset(cx),
+            Pixels::ZERO,
+            "a zoomed panel covers the whole workspace"
+        );
     }
 
     #[gpui::test]
