@@ -7,6 +7,11 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Fix Cmd+Delete not discarding a file diff in the git panel.
 - Reduce redraws in the agent chat.
 - Add font family and font size settings for agent chats.
+- Fix SSH connections failing when GitHub rate-limits.
+- Fix extensions not finding programs on Windows when `PATH` is lowercase.
+- Handle apostrophes in Windows install path.
+- Fix saving files on sshfs-win drives.
+- Add a command to copy selected text with its file path.
 
 ## 1.7.0 - 2026-12-06
 
