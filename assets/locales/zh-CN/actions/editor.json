@@ -191,6 +191,10 @@
     "name": "复制行的永久链接",
     "description": "复制当前行或选区的永久链接。"
   },
+  "editor::CopyWithFileLocation": {
+    "name": "复制文本及文件位置",
+    "description": "将所选文本连同其文件位置复制到剪贴板。"
+  },
   "editor::Cut": {
     "name": "剪切",
     "description": "将所选文本剪切到剪贴板。"

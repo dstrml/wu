@@ -8793,42 +8793,75 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some((file_location, _, _)) = self.selection_file_location(cx) {
+            cx.write_to_clipboard(ClipboardItem::new_string(file_location));
+        }
+    }
+
+    pub fn copy_with_file_location(
+        &mut self,
+        _: &CopyWithFileLocation,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((file_location, buffer, range)) = self.selection_file_location(cx) else {
+            return;
+        };
+        if range.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(file_location));
+            return;
+        }
+
+        let text = buffer.text_for_range(range.clone()).collect::<String>();
+        let tag = buffer
+            .language_at(range.start)
+            .map(|language| language.code_fence_block_name())
+            .filter(|tag| !tag.contains(char::is_whitespace))
+            .unwrap_or_default();
+        let code_block = util::markdown::MarkdownCodeBlock {
+            tag: &tag,
+            text: text.strip_suffix('\n').unwrap_or(&text),
+        };
+        let copied = format!("{file_location}\n{code_block}");
+        cx.write_to_clipboard(ClipboardItem::new_string(copied.trim_end().to_string()));
+    }
+
+    fn selection_file_location(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(String, BufferSnapshot, Range<Point>)> {
         let selection = self.selections.newest::<Point>(&self.display_snapshot(cx));
         let multi_buffer_snapshot = self.buffer.read(cx).snapshot(cx);
 
-        if let Some(file_location) = maybe!({
-            let (buffer, range) = multi_buffer_snapshot
-                .range_to_buffer_range(selection.range())
-                .or_else(|| {
-                    // A selection that spans multiple buffers has no single location,
-                    // so fall back to the buffer the latest cursor is in.
-                    let (buffer, point) =
-                        multi_buffer_snapshot.point_to_buffer_point(selection.head())?;
-                    Some((buffer, point..point))
-                })?;
+        let (buffer, range) = multi_buffer_snapshot
+            .range_to_buffer_range(selection.range())
+            .or_else(|| {
+                // A selection that spans multiple buffers has no single location,
+                // so fall back to the buffer the latest cursor is in.
+                let (buffer, point) =
+                    multi_buffer_snapshot.point_to_buffer_point(selection.head())?;
+                Some((buffer, point..point))
+            })?;
 
-            let start_line = range.start.row + 1;
-            let end_line = range.end.row + 1;
+        let start_line = range.start.row + 1;
+        let end_line = range.end.row + 1;
 
-            let end_line = if range.end.column == 0 && end_line > start_line {
-                end_line - 1
-            } else {
-                end_line
-            };
+        let end_line = if range.end.column == 0 && end_line > start_line {
+            end_line - 1
+        } else {
+            end_line
+        };
 
-            let project = self.project()?.read(cx);
-            let file = buffer.file()?;
-            let path = file.path().display(project.path_style(cx));
+        let project = self.project()?.read(cx);
+        let file = buffer.file()?;
+        let path = file.path().display(project.path_style(cx));
 
-            let location = if start_line == end_line {
-                format!("{path}:{start_line}")
-            } else {
-                format!("{path}:{start_line}-{end_line}")
-            };
-            Some(location)
-        }) {
-            cx.write_to_clipboard(ClipboardItem::new_string(file_location));
-        }
+        let location = if start_line == end_line {
+            format!("{path}:{start_line}")
+        } else {
+            format!("{path}:{start_line}-{end_line}")
+        };
+        Some((location, buffer.clone(), range))
     }
 
     pub fn insert_uuid_v4(

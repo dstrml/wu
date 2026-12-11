@@ -491,6 +491,8 @@ actions!(
         CopyAndTrim,
         /// Copies the current file location to the clipboard.
         CopyFileLocation,
+        /// Copies the selected text with its file location to the clipboard.
+        CopyWithFileLocation,
         /// Copies the highlighted text as JSON.
         CopyHighlightJson,
         /// Copies the current file name to the clipboard.

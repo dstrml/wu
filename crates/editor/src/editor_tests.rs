@@ -11653,6 +11653,65 @@ async fn test_copy_file_location_in_singleton_buffer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_copy_with_file_location(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/root"),
+        json!({
+            "file.txt": "first line\nsecond line\n```\n",
+        }),
+    )
+    .await;
+
+    let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+
+    let buffer = project
+        .update(cx, |project, cx| {
+            project.open_local_buffer(path!("/root/file.txt"), cx)
+        })
+        .await
+        .unwrap();
+    let multibuffer = cx.new(|cx| MultiBuffer::singleton(buffer.clone(), cx));
+
+    let (editor, cx) = cx.add_window_view(|window, cx| {
+        build_editor_with_project(project.clone(), multibuffer, window, cx)
+    });
+
+    let copy = |range: Range<Point>, cx: &mut VisualTestContext| {
+        editor.update_in(cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([range]);
+            });
+            editor.copy_with_file_location(&CopyWithFileLocation, window, cx);
+        });
+        cx.read_from_clipboard().and_then(|item| item.text())
+    };
+
+    assert_eq!(
+        copy(Point::new(1, 0)..Point::new(1, 0), cx).as_deref(),
+        Some("file.txt:2"),
+        "a cursor has no text to copy"
+    );
+    assert_eq!(
+        copy(Point::new(0, 0)..Point::new(2, 0), cx).as_deref(),
+        Some("file.txt:1-2\n```\nfirst line\nsecond line\n```")
+    );
+    assert_eq!(
+        copy(Point::new(1, 0)..Point::new(2, 3), cx).as_deref(),
+        Some("file.txt:2-3\n````\nsecond line\n```\n````"),
+        "the fence is longer than any backtick run in the text"
+    );
+
+    buffer.update(cx, |buffer, cx| buffer.set_language(Some(rust_lang()), cx));
+    assert_eq!(
+        copy(Point::new(1, 0)..Point::new(1, 6), cx).as_deref(),
+        Some("file.txt:2\n```rust\nsecond\n```")
+    );
+}
+
+#[gpui::test]
 async fn test_paste_multiline(cx: &mut TestAppContext) {
     init_test(cx, |_| {});
 
