@@ -11,6 +11,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Handle apostrophes in Windows install path.
 - Fix saving files on sshfs-win drives.
 - Add a command to copy selected text with its file path.
+- Fix toasts covering the bottom panel.
 
 ## 1.7.0 - 2026-12-06
 
