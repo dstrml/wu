@@ -232,6 +232,7 @@ pub struct ReleaseAsset {
 }
 
 const GITHUB_RELEASES_API_URL: &str = "https://api.github.com/repos/dstrml/wu/releases";
+const GITHUB_RELEASES_DOWNLOAD_URL: &str = "https://github.com/dstrml/wu/releases/download";
 
 #[derive(Deserialize)]
 struct GitHubRelease {
@@ -245,6 +246,23 @@ struct GitHubReleaseAsset {
     browser_download_url: String,
     #[serde(default)]
     digest: Option<String>,
+}
+
+/// The asset of a known version, at the link GitHub serves without its rate-limited API.
+fn direct_release_asset(
+    mut version: Version,
+    asset: &str,
+    os: &str,
+    arch: &str,
+) -> Result<ReleaseAsset> {
+    version.pre = semver::Prerelease::EMPTY;
+    version.build = semver::BuildMetadata::EMPTY;
+    let asset_name = github_asset_name(asset, os, arch)?;
+    Ok(ReleaseAsset {
+        version: version.to_string(),
+        url: format!("{GITHUB_RELEASES_DOWNLOAD_URL}/v{version}/{asset_name}"),
+        digest: None,
+    })
 }
 
 fn github_asset_name(asset: &str, os: &str, arch: &str) -> Result<String> {
@@ -662,24 +680,78 @@ impl AutoUpdater {
                 .context("auto-update not initialized")
         })?;
 
-        set_status(&t!("Fetching remote server release"), cx);
-        let release = Self::get_release_asset(
+        let platform_dir = remote_servers_dir()
+            .join(release_channel.dev_name())
+            .join(format!("{}-{}", os, arch));
+        Self::download_remote_server_release_into(
             &this,
+            &platform_dir,
             release_channel,
             version,
-            "wu-remote-server",
             os,
             arch,
+            set_status,
             cx,
         )
-        .await?;
+        .await
+    }
 
-        let servers_dir = paths::remote_servers_dir();
-        let channel_dir = servers_dir.join(release_channel.dev_name());
-        let platform_dir = channel_dir.join(format!("{}-{}", os, arch));
+    async fn download_remote_server_release_into(
+        this: &Entity<Self>,
+        platform_dir: &Path,
+        release_channel: ReleaseChannel,
+        version: Option<Version>,
+        os: &str,
+        arch: &str,
+        set_status: impl Fn(&str, &mut AsyncApp) + Send + 'static,
+        cx: &mut AsyncApp,
+    ) -> Result<PathBuf> {
+        smol::fs::create_dir_all(platform_dir).await.ok();
+
+        let direct_release = version
+            .clone()
+            .map(|version| direct_release_asset(version, "wu-remote-server", os, arch))
+            .transpose()?;
+        let cached_release = match direct_release.clone() {
+            Some(release) => {
+                let version_path = platform_dir.join(format!("{}.gz", release.version));
+                smol::fs::metadata(&version_path)
+                    .await
+                    .is_ok()
+                    .then_some(release)
+            }
+            None => None,
+        };
+
+        let release = match cached_release {
+            Some(release) => release,
+            None => {
+                set_status(&t!("Fetching remote server release"), cx);
+                let fetched = Self::get_release_asset(
+                    this,
+                    release_channel,
+                    version,
+                    "wu-remote-server",
+                    os,
+                    arch,
+                    cx,
+                )
+                .await;
+                match (fetched, direct_release) {
+                    (Ok(release), _) => release,
+                    (Err(error), Some(release)) => {
+                        log::warn!(
+                            "failed to look up the remote server release, downloading {} without a checksum: {error:#}",
+                            release.url
+                        );
+                        release
+                    }
+                    (Err(error), None) => return Err(error),
+                }
+            }
+        };
+
         let version_path = platform_dir.join(format!("{}.gz", release.version));
-        smol::fs::create_dir_all(&platform_dir).await.ok();
-
         let client = this.read_with(cx, |this, _| this.client.http_client());
 
         if smol::fs::metadata(&version_path).await.is_err() {
@@ -692,7 +764,7 @@ impl AutoUpdater {
         }
 
         if let Err(error) =
-            cleanup_remote_server_cache(&platform_dir, &version_path, REMOTE_SERVER_CACHE_LIMIT)
+            cleanup_remote_server_cache(platform_dir, &version_path, REMOTE_SERVER_CACHE_LIMIT)
                 .await
         {
             log::warn!(
@@ -711,18 +783,22 @@ impl AutoUpdater {
         arch: &str,
         cx: &mut AsyncApp,
     ) -> Result<Option<String>> {
-        let this = cx.update(|cx| {
-            cx.default_global::<GlobalAutoUpdate>()
-                .0
-                .clone()
-                .context("auto-update not initialized")
-        })?;
+        let Some(version) = version else {
+            let this = cx.update(|cx| {
+                cx.default_global::<GlobalAutoUpdate>()
+                    .0
+                    .clone()
+                    .context("auto-update not initialized")
+            })?;
+            let release =
+                Self::get_release_asset(&this, channel, None, "wu-remote-server", os, arch, cx)
+                    .await?;
+            return Ok(Some(release.url));
+        };
 
-        let release =
-            Self::get_release_asset(&this, channel, version, "wu-remote-server", os, arch, cx)
-                .await?;
-
-        Ok(Some(release.url))
+        Ok(Some(
+            direct_release_asset(version, "wu-remote-server", os, arch)?.url,
+        ))
     }
 
     async fn get_release_asset(
@@ -1066,7 +1142,10 @@ async fn download_remote_server_binary(
     release: ReleaseAsset,
     client: Arc<HttpClientWithUrl>,
 ) -> Result<()> {
-    let temp = tempfile::Builder::new().tempfile_in(remote_servers_dir())?;
+    let temp_dir = target_path
+        .parent()
+        .context("remote server download path has no parent")?;
+    let temp = tempfile::Builder::new().tempfile_in(temp_dir)?;
     let mut temp_file = File::create(&temp).await?;
 
     let mut response = client.get(&release.url, Default::default(), true).await?;
@@ -1493,6 +1572,26 @@ mod tests {
         });
     }
 
+    async fn status_after(
+        auto_updater: &Entity<AutoUpdater>,
+        cx: &mut TestAppContext,
+        is_pending: impl Fn(&AutoUpdateStatus) -> bool,
+    ) -> AutoUpdateStatus {
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            cx.background_executor.timer(Duration::from_millis(0)).await;
+            cx.run_until_parked();
+            let status = auto_updater.read_with(cx, |updater, _| updater.status());
+            if !is_pending(&status) {
+                return status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the updater is stuck at {status:?}"
+            );
+        }
+    }
+
     #[gpui::test]
     async fn test_auto_update_downloads(cx: &mut TestAppContext) {
         cx.background_executor.allow_parking();
@@ -1509,27 +1608,36 @@ mod tests {
 
             let release_available = Arc::clone(&release_available);
             let dmg_rx = Arc::new(parking_lot::Mutex::new(Some(dmg_rx)));
+            let asset_name = github_asset_name("zed", OS, ARCH).unwrap();
             let fake_client_http = FakeHttpClient::create(move |req| {
                 let release_available = release_available.load(atomic::Ordering::Relaxed);
                 let dmg_rx = dmg_rx.clone();
+                let asset_name = asset_name.clone();
                 async move {
-                if req.uri().path() == "/releases/stable/latest/asset" {
-                    if release_available {
-                        return Ok(Response::builder().status(200).body(
-                            r#"{"version":"0.100.1","url":"https://test.example/new-download"}"#.into()
-                        ).unwrap());
-                    } else {
-                        return Ok(Response::builder().status(200).body(
-                            r#"{"version":"0.100.0","url":"https://test.example/old-download"}"#.into()
-                        ).unwrap());
+                    let response = Response::builder();
+                    Ok(match req.uri().path() {
+                        "/repos/dstrml/wu/releases/latest" => {
+                            let (version, download) = if release_available {
+                                ("0.100.1", "new-download")
+                            } else {
+                                ("0.100.0", "old-download")
+                            };
+                            let release = serde_json::json!({
+                                "tag_name": format!("v{version}"),
+                                "assets": [{
+                                    "name": asset_name,
+                                    "browser_download_url": format!("https://test.example/{download}"),
+                                }],
+                            });
+                            response.status(200).body(release.to_string().into())
+                        }
+                        "/new-download" => {
+                            let dmg_rx = dmg_rx.lock().take().unwrap();
+                            response.status(200).body(dmg_rx.await.unwrap().into())
+                        }
+                        _ => response.status(404).body("".into()),
                     }
-                } else if req.uri().path() == "/new-download" {
-                    return Ok(Response::builder().status(200).body({
-                        let dmg_rx = dmg_rx.lock().take().unwrap();
-                        dmg_rx.await.unwrap().into()
-                    }).unwrap());
-                }
-                Ok(Response::builder().status(404).body("".into()).unwrap())
+                    .unwrap())
                 }
             });
             let client = Client::new(fake_client_http);
@@ -1549,15 +1657,10 @@ mod tests {
         cx.background_executor.advance_clock(POLL_INTERVAL);
         cx.background_executor.run_until_parked();
 
-        loop {
-            cx.background_executor.timer(Duration::from_millis(0)).await;
-            cx.run_until_parked();
-            let status = auto_updater.read_with(cx, |updater, _| updater.status());
-            if !matches!(status, AutoUpdateStatus::Idle) {
-                break;
-            }
-        }
-        let status = auto_updater.read_with(cx, |updater, _| updater.status());
+        let status = status_after(&auto_updater, cx, |status| {
+            matches!(status, AutoUpdateStatus::Idle | AutoUpdateStatus::Checking)
+        })
+        .await;
         assert_eq!(
             status,
             AutoUpdateStatus::Downloading {
@@ -1580,15 +1683,13 @@ mod tests {
             })));
         });
 
-        loop {
-            cx.background_executor.timer(Duration::from_millis(0)).await;
-            cx.run_until_parked();
-            let status = auto_updater.read_with(cx, |updater, _| updater.status());
-            if !matches!(status, AutoUpdateStatus::Downloading { .. }) {
-                break;
-            }
-        }
-        let status = auto_updater.read_with(cx, |updater, _| updater.status());
+        let status = status_after(&auto_updater, cx, |status| {
+            matches!(
+                status,
+                AutoUpdateStatus::Downloading { .. } | AutoUpdateStatus::Installing { .. }
+            )
+        })
+        .await;
         assert_eq!(
             status,
             AutoUpdateStatus::Updated {
@@ -1602,6 +1703,106 @@ mod tests {
         let path = path.unwrap();
         assert_eq!(path, tmp_dir.path().join("zed"));
         assert_eq!(std::fs::read_to_string(path).unwrap(), "<fake-zed-update>");
+    }
+
+    #[gpui::test]
+    async fn test_remote_server_url_for_known_version_skips_release_lookup(
+        cx: &mut TestAppContext,
+    ) {
+        let version = Version::parse("1.5.0+stable.51.a3ced28").unwrap();
+        let url = AutoUpdater::get_remote_server_release_url(
+            ReleaseChannel::Stable,
+            Some(version),
+            "linux",
+            "x86_64",
+            &mut cx.to_async(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            url.as_deref(),
+            Some(
+                "https://github.com/dstrml/wu/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz"
+            ),
+            "no updater is set up here, so a release lookup would have failed"
+        );
+    }
+
+    #[gpui::test]
+    async fn test_remote_server_download_survives_release_lookup_failure(cx: &mut TestAppContext) {
+        cx.background_executor.allow_parking();
+
+        let requested_paths = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let auto_updater = cx.update(|cx| {
+            settings::init(cx);
+            let version = Version::new(1, 5, 0);
+            release_channel::init_test(version.clone(), ReleaseChannel::Stable, cx);
+
+            let requested_paths = requested_paths.clone();
+            let http_client = FakeHttpClient::create(move |req| {
+                let path = req.uri().path().to_string();
+                requested_paths.lock().push(path.clone());
+                async move {
+                    let response = Response::builder();
+                    Ok(match path.as_str() {
+                        "/dstrml/wu/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz" => {
+                            response.status(200).body("<remote server>".into())
+                        }
+                        _ => response
+                            .status(403)
+                            .body(r#"{"message":"API rate limit exceeded"}"#.into()),
+                    }
+                    .unwrap())
+                }
+            });
+            let client = Client::new(http_client);
+            cx.new(|cx| AutoUpdater::new(version, client, cx))
+        });
+
+        async fn download(
+            auto_updater: &Entity<AutoUpdater>,
+            platform_dir: &Path,
+            cx: &mut TestAppContext,
+        ) -> PathBuf {
+            AutoUpdater::download_remote_server_release_into(
+                auto_updater,
+                platform_dir,
+                ReleaseChannel::Stable,
+                Some(Version::new(1, 5, 0)),
+                "linux",
+                "x86_64",
+                |_, _| {},
+                &mut cx.to_async(),
+            )
+            .await
+            .unwrap()
+        }
+
+        let platform_dir = tempdir().unwrap();
+        let downloaded_path = download(&auto_updater, platform_dir.path(), cx).await;
+        assert_eq!(downloaded_path, platform_dir.path().join("1.5.0.gz"));
+        assert_eq!(
+            std::fs::read_to_string(&downloaded_path).unwrap(),
+            "<remote server>"
+        );
+        assert_eq!(
+            *requested_paths.lock(),
+            [
+                "/repos/dstrml/wu/releases/tags/v1.5.0",
+                "/dstrml/wu/releases/download/v1.5.0/wu-remote-server-linux-x86_64.gz",
+            ]
+        );
+
+        requested_paths.lock().clear();
+        assert_eq!(
+            download(&auto_updater, platform_dir.path(), cx).await,
+            downloaded_path
+        );
+        assert!(
+            requested_paths.lock().is_empty(),
+            "a cached download needs no request"
+        );
     }
 
     #[gpui::test]
