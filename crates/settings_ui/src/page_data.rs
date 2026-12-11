@@ -8325,6 +8325,58 @@ fn agent_chat_page() -> SettingsPage {
         ]
     }
 
+    fn font_section() -> [SettingsPageItem; 3] {
+        [
+            SettingsPageItem::SectionHeader(n!("Font")),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Font Family"),
+                description: n!(
+                    "Font family for agent chats. Code keeps the buffer font. If not set, defaults to UI font family."
+                ),
+                field: Box::new(SettingField {
+                    json_path: Some("agent_chat.font_family"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_chat
+                            .as_ref()
+                            .and_then(|agent_chat| agent_chat.font_family.as_ref())
+                            .or(settings_content.theme.ui_font_family.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent_chat
+                            .get_or_insert_default()
+                            .font_family = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Font Size"),
+                description: n!("Font size for agent chats. If not set, defaults to UI font size."),
+                field: Box::new(SettingField {
+                    json_path: Some("agent_chat.font_size"),
+                    pick: |settings_content| {
+                        settings_content
+                            .agent_chat
+                            .as_ref()
+                            .and_then(|agent_chat| agent_chat.font_size.as_ref())
+                            .or(settings_content.theme.ui_font_size.as_ref())
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .agent_chat
+                            .get_or_insert_default()
+                            .font_size = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn context_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Context")),
@@ -8476,6 +8528,7 @@ fn agent_chat_page() -> SettingsPage {
         items: concat_sections![
             general_section(),
             chat_section(),
+            font_section(),
             new_chats_section(),
             agents_section(),
             context_section(),

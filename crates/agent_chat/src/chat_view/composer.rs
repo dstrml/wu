@@ -670,10 +670,11 @@ impl ChatView {
             });
         let toggle_group: SharedString = format!("agent-question-toggle-{id}").into();
         let toggle_id = id.to_string();
+        let line_height = QUESTION_LINE_HEIGHT * AgentChatSettings::get_global(cx).font_scale(cx);
         v_flex()
             .mt(px(6.))
             .text_size(ui(15.))
-            .line_height(px(QUESTION_LINE_HEIGHT))
+            .line_height(px(line_height))
             .font_weight(FontWeight::MEDIUM)
             .text_color(colors.text)
             // Character counts can't predict wrapping, so the text scrolls whatever its length.
@@ -681,7 +682,7 @@ impl ChatView {
                 div()
                     .id(SharedString::from(format!("agent-question-text-{id}")))
                     .max_h(if collapsible && !expanded {
-                        px(QUESTION_LINE_HEIGHT * QUESTION_COLLAPSED_LINES as f32)
+                        px(line_height * QUESTION_COLLAPSED_LINES as f32)
                     } else {
                         expanded_max_height
                     })

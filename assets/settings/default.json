@@ -113,6 +113,10 @@
     "send_with": "enter",
     "compact_transcript": false,
     "model_picker": "full",
+    // Falls back to the UI font family. Code keeps the buffer font.
+    "font_family": null,
+    // Falls back to the UI font size.
+    "font_size": null,
     // Downloads a speech model on first use.
     "dictation": true,
     "sound_when_done": true,

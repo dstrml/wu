@@ -1,10 +1,12 @@
 use agent_harness::{PermissionMode, ReasoningLevel};
+use gpui::{App, Pixels, SharedString};
 use settings::{
     AgentChatAgent, AgentChatDefaultEffort, AgentChatWhileWorking, AntigravityPermissionDefault,
-    ClaudeCodePermissionDefault, CodexPermissionDefault, ContextTokens, DockSide,
+    ClaudeCodePermissionDefault, CodexPermissionDefault, ContextTokens, DockSide, IntoGpui as _,
     OpencodePermissionDefault, RegisterSetting, Settings,
 };
 pub use settings::{AgentChatModelPickerLayout, AgentChatSendKey};
+use theme_settings::ThemeSettings;
 
 use crate::AgentKind;
 
@@ -16,6 +18,8 @@ pub struct AgentChatSettings {
     pub send_with: AgentChatSendKey,
     pub compact_transcript: bool,
     pub model_picker: AgentChatModelPickerLayout,
+    pub font_family: Option<SharedString>,
+    pub font_size: Option<Pixels>,
     pub dictation: bool,
     pub sound_when_done: bool,
     pub sound_when_needs_input: bool,
@@ -51,6 +55,14 @@ impl AgentChatSettings {
     pub fn agents(&self) -> &[AgentKind] {
         &self.agents
     }
+
+    pub(crate) fn font_scale(&self, cx: &App) -> f32 {
+        // Measured against the UI font size setting, not the zoomed one, because a chat with its
+        // own font size doesn't follow UI zoom.
+        self.font_size.map_or(1., |font_size| {
+            font_size / ThemeSettings::get_global(cx).ui_font_size_settings()
+        })
+    }
 }
 
 impl Settings for AgentChatSettings {
@@ -78,6 +90,13 @@ impl Settings for AgentChatSettings {
             send_with: content.send_with.unwrap_or_default(),
             compact_transcript: content.compact_transcript.unwrap_or(false),
             model_picker: content.model_picker.unwrap_or_default(),
+            font_family: content
+                .font_family
+                .filter(|family| !family.0.trim().is_empty())
+                .map(|family| family.into_gpui()),
+            font_size: content
+                .font_size
+                .map(|size| theme_settings::clamp_font_size(size.into_gpui())),
             dictation: content.dictation.unwrap_or(true),
             sound_when_done: content.sound_when_done.unwrap_or(true),
             sound_when_needs_input: content.sound_when_needs_input.unwrap_or(true),

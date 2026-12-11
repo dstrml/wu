@@ -1122,6 +1122,12 @@ pub struct AgentChatSettingsContent {
     ///
     /// Default: "full"
     pub model_picker: Option<AgentChatModelPickerLayout>,
+    /// The font family for agent chats. Code keeps the buffer font.
+    /// Falls back to the UI font family if unset.
+    pub font_family: Option<FontFamilyName>,
+    /// The font size for agent chats.
+    /// Falls back to the UI font size if unset.
+    pub font_size: Option<FontSize>,
     /// Show a microphone button in the chat box for on-device dictation.
     ///
     /// Default: true
