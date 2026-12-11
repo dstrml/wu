@@ -10,6 +10,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 - Fix extensions not finding programs on Windows when `PATH` is lowercase.
 - Handle apostrophes in Windows install path.
 - Fix saving files on sshfs-win drives.
+- Add a command to copy selected text with its file path.
 
 ## 1.7.0 - 2026-12-06
 
