@@ -77,6 +77,9 @@ impl ProjectEnvironment {
             return Some(HashMap::default());
         }
         if let Some(mut env) = self.cli_environment.clone() {
+            if cfg!(target_os = "windows") {
+                normalize_path_variable(&mut env);
+            }
             set_origin_marker(&mut env, EnvironmentOrigin::Cli);
             Some(env)
         } else {
@@ -324,6 +327,20 @@ impl From<EnvironmentOrigin> for String {
     }
 }
 
+/// Windows variable names ignore letter case, so other code can assume `PATH`.
+fn normalize_path_variable(env: &mut HashMap<String, String>) {
+    if env.contains_key("PATH") {
+        return;
+    }
+    let name = env
+        .keys()
+        .find(|name| name.eq_ignore_ascii_case("PATH"))
+        .cloned();
+    if let Some(path) = name.and_then(|name| env.remove(&name)) {
+        env.insert("PATH".into(), path);
+    }
+}
+
 async fn load_directory_shell_environment(
     shell: Shell,
     abs_path: Arc<Path>,
@@ -364,12 +381,8 @@ async fn load_directory_shell_environment(
             format!("capturing shell environment with {shell:?}")
         })?;
 
-    if cfg!(target_os = "windows")
-        && let Some(path) = envs.remove("Path")
-    {
-        // windows env vars are case-insensitive, so normalize the path var
-        // so we can just assume `PATH` in other places
-        envs.insert("PATH".into(), path);
+    if cfg!(target_os = "windows") {
+        normalize_path_variable(&mut envs);
     }
     // If the user selects `Direct` for direnv, it would set an environment
     // variable that later uses to know that it should not run the hook.
@@ -436,4 +449,36 @@ async fn load_direnv_environment(
     }
 
     serde_json::from_str(&output).context("parsing direnv json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_variable_is_normalized_from_any_letter_case() {
+        for name in ["path", "Path", "pAtH"] {
+            let mut env = HashMap::from_iter([
+                (name.to_string(), "C:\\bin".to_string()),
+                ("pathext".to_string(), ".EXE".to_string()),
+            ]);
+            normalize_path_variable(&mut env);
+            assert_eq!(
+                env,
+                HashMap::from_iter([
+                    ("PATH".to_string(), "C:\\bin".to_string()),
+                    ("pathext".to_string(), ".EXE".to_string()),
+                ]),
+                "{name}"
+            );
+        }
+
+        let both = HashMap::from_iter([
+            ("PATH".to_string(), "C:\\bin".to_string()),
+            ("path".to_string(), "D:\\other".to_string()),
+        ]);
+        let mut env = both.clone();
+        normalize_path_variable(&mut env);
+        assert_eq!(env, both, "an exact PATH is left alone");
+    }
 }
