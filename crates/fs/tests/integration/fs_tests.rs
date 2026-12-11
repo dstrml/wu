@@ -431,6 +431,22 @@ async fn test_copy_recursive_with_ignoring(executor: BackgroundExecutor) {
 }
 
 #[gpui::test]
+async fn test_realfs_create_dir_fails_when_a_file_is_in_the_way(executor: BackgroundExecutor) {
+    let fs = RealFs::new(None, executor);
+    let temp_dir = TempDir::new().unwrap();
+
+    let nested_dir = temp_dir.path().join("a").join("b");
+    gpui::block_on(fs.create_dir(&nested_dir)).unwrap();
+    gpui::block_on(fs.create_dir(&nested_dir)).unwrap();
+    assert!(nested_dir.is_dir());
+
+    let file = temp_dir.path().join("file.txt");
+    std::fs::write(&file, "Hello").unwrap();
+    assert!(gpui::block_on(fs.create_dir(&file)).is_err());
+    assert!(gpui::block_on(fs.create_dir(&file.join("child"))).is_err());
+}
+
+#[gpui::test]
 async fn test_realfs_atomic_write(executor: BackgroundExecutor) {
     // With the file handle still open, the file should be replaced
     // https://github.com/zed-industries/zed/issues/30054

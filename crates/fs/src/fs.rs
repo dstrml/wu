@@ -691,7 +691,16 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
 #[async_trait::async_trait]
 impl Fs for RealFs {
     async fn create_dir(&self, path: &Path) -> Result<()> {
-        Ok(smol::fs::create_dir_all(path).await?)
+        let created = smol::fs::create_dir_all(path).await;
+        // sshfs-win denies access instead of reporting that the directory exists.
+        if created.is_err()
+            && smol::fs::metadata(path)
+                .await
+                .is_ok_and(|metadata| metadata.is_dir())
+        {
+            return Ok(());
+        }
+        Ok(created?)
     }
 
     async fn create_symlink(&self, path: &Path, target: PathBuf) -> Result<()> {
