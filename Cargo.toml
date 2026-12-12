@@ -14,6 +14,7 @@ members = [
     "crates/buffer_diff",
     "crates/call_hierarchy",
     "crates/cli",
+    "crates/cli_protocol",
     "crates/client",
     "crates/clock",
     "crates/cloud_api_types",
@@ -212,7 +213,7 @@ auto_update_ui = { path = "crates/auto_update_ui" }
 breadcrumbs = { path = "crates/breadcrumbs" }
 buffer_diff = { path = "crates/buffer_diff" }
 call_hierarchy = { path = "crates/call_hierarchy" }
-cli = { path = "crates/cli" }
+cli_protocol = { path = "crates/cli_protocol" }
 client = { path = "crates/client" }
 clock = { path = "crates/clock" }
 cloud_api_types = { path = "crates/cloud_api_types" }
@@ -315,7 +316,7 @@ remote_server = { path = "crates/remote_server" }
 reqwest_client = { path = "crates/reqwest_client" }
 rodio = { git = "https://github.com/RustAudio/rodio", rev = "e50e726ddd0292f6ef9de0dda6b90af4ed1fb66a", features = ["wav", "playback", "wav_output", "recording"] }
 rope = { path = "crates/rope" }
-rpc = { path = "crates/rpc" }
+rpc = { path = "crates/rpc", default-features = false }
 scheduler = { path = "crates/scheduler" }
 search = { path = "crates/search" }
 session = { path = "crates/session" }
@@ -399,7 +400,6 @@ async-std = { version = "1.12", features = ["unstable"] }
 async-tar = { git = "https://github.com/zed-industries/async-tar", rev = "bd3ad6f89df9a9da7a8535958756d6bf465936a0" }
 async-task = "4.7"
 async-trait = "0.1"
-async-tungstenite = "0.33"
 async_zip = { version = "0.0.18", features = ["deflate", "deflate64"] }
 aws-config = { version = "1.8.10", features = ["behavior-version-latest"] }
 aws-credential-types = { version = "1.2.8", features = [
@@ -476,7 +476,7 @@ foreign-types = "0.5"
 fork = "0.4.0"
 futures = "0.3.32"
 futures-concurrency = "7.7.1"
-futures-lite = "1.13"
+futures-lite = "2.6"
 globset = "0.4"
 handlebars = "4.3"
 hdrhistogram = { version = "7", default-features = false }
@@ -532,7 +532,7 @@ metal = "0.33"
 mime = "0.3.17"
 moka = { version = "0.12.10", features = ["sync"] }
 nanoid = "0.4"
-nix = "0.29"
+nix = "0.30"
 notify-rust = "4"
 nucleo = "0.5"
 num-format = "0.4.4"
@@ -642,7 +642,7 @@ schemars = { version = "1.0", features = ["indexmap2"] }
 seccompiler = "0.5"
 semver = { version = "1.0", features = ["serde"] }
 serde = { version = "1.0.221", features = ["derive", "rc"] }
-serde_json = { version = "1.0.144", features = ["preserve_order", "raw_value"] }
+serde_json = { version = "1.0.144", features = ["alloc", "preserve_order", "raw_value"] }
 serde_json_lenient = { version = "0.2", features = [
     "preserve_order",
     "raw_value",
@@ -712,6 +712,7 @@ tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = { git = "https://github.com/zed-industries/tree-sitter-typescript", rev = "e2c53597d6a5d9cf7bbe8dccde576fe1e46c5899" } # https://github.com/tree-sitter/tree-sitter-typescript/pull/347
 tree-sitter-xml = "0.7"
 tree-sitter-yaml = { git = "https://github.com/zed-industries/tree-sitter-yaml", rev = "baff0b51c64ef6a1fb1f8390f3ad6015b83ec13a" }
+tungstenite = { version = "0.28", default-features = false }
 unicase = "2.6"
 unicode-bidi = { version = "0.3.18", default-features = false, features = [
     "hardcoded-data",
@@ -726,8 +727,8 @@ usvg = { version = "0.46.0", default-features = false }
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 vte = { version = "0.15.0", features = ["ansi"] }
 walkdir = "2.5"
-wasm-encoder = "0.252"
-wasmparser = "0.252"
+wasm-encoder = "0.254"
+wasmparser = { version = "0.254", default-features = false, features = ["component-model", "features", "simd", "std"] }
 wasmtime = { version = "48.0.7", default-features = false, features = [
     "anyhow",
     "async",
@@ -740,7 +741,7 @@ wasmtime = { version = "48.0.7", default-features = false, features = [
 ] }
 wasm-bindgen = "0.2.120"
 wasm-bindgen-futures = "0.4"
-wasmtime-wasi = "48.0.7"
+wasmtime-wasi = { version = "48.0.7", default-features = false, features = ["p2"] }
 wax = "0.7"
 web-time = "1.1.0"
 webpki-roots = "1.0.10"

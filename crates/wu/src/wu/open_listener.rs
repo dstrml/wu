@@ -1,8 +1,7 @@
 use crate::handle_open_request;
 use crate::restore_or_create_workspace;
 use anyhow::{Context as _, Result, anyhow};
-use cli::{CliRequest, CliResponse, CliResponseSink};
-use cli::{IpcHandshake, ipc};
+use cli_protocol::{self as cli, CliRequest, CliResponse, CliResponseSink, IpcHandshake, ipc};
 use db::kvp::KeyValueStore;
 use editor::Editor;
 use fs::Fs;
@@ -1072,7 +1071,6 @@ pub async fn derive_paths_with_position(
 mod tests {
     use super::*;
     use crate::wu::{open_listener::open_local_workspace, tests::init_test};
-    use cli::CliResponse;
     use editor::Editor;
     use futures::poll;
     use gpui::{AppContext as _, TestAppContext, UpdateGlobal as _};

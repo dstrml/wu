@@ -1,14 +1,16 @@
+use super::proto::{self, EnvelopedMessage, PeerId, Receipt, RequestMessage, TypedEnvelope};
+#[cfg(any(test, feature = "websocket"))]
 use super::{
     Connection,
     message_stream::{Message, MessageStream},
-    proto::{
-        self, AnyTypedEnvelope, EnvelopedMessage, PeerId, Receipt, RequestMessage, TypedEnvelope,
-    },
+    proto::AnyTypedEnvelope,
 };
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result};
 use collections::HashMap;
+#[cfg(any(test, feature = "websocket"))]
+use futures::{FutureExt, SinkExt};
 use futures::{
-    FutureExt, SinkExt, StreamExt, TryFutureExt,
+    StreamExt, TryFutureExt,
     channel::{mpsc, oneshot},
     stream::BoxStream,
 };
@@ -60,13 +62,14 @@ impl fmt::Display for ConnectionId {
 pub struct Peer {
     epoch: AtomicU32,
     pub connections: RwLock<HashMap<ConnectionId, ConnectionState>>,
+    #[cfg(any(test, feature = "websocket"))]
     next_connection_id: AtomicU32,
 }
 
 #[derive(Clone, Serialize)]
 pub struct ConnectionState {
     #[serde(skip)]
-    outgoing_tx: mpsc::UnboundedSender<Message>,
+    outgoing_tx: mpsc::UnboundedSender<proto::Envelope>,
     next_message_id: Arc<AtomicU32>,
     #[allow(clippy::type_complexity)]
     #[serde(skip)]
@@ -91,8 +94,6 @@ pub struct ConnectionState {
     >,
 }
 
-const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 pub const RECEIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Peer {
@@ -100,6 +101,7 @@ impl Peer {
         Arc::new(Self {
             epoch: AtomicU32::new(epoch),
             connections: Default::default(),
+            #[cfg(any(test, feature = "websocket"))]
             next_connection_id: Default::default(),
         })
     }
@@ -108,6 +110,7 @@ impl Peer {
         self.epoch.load(SeqCst)
     }
 
+    #[cfg(any(test, feature = "websocket"))]
     pub fn add_connection<F, Fut, Out>(
         self: &Arc<Self>,
         connection: Connection,
@@ -122,6 +125,9 @@ impl Peer {
         Fut: Send + Future<Output = Out>,
         Out: Send,
     {
+        const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(1);
+        const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
         // For outgoing messages, use an unbounded channel so that application code
         // can always send messages without yielding. For incoming messages, use a
         // bounded channel so that other peers will receive backpressure if they send
@@ -158,7 +164,7 @@ impl Peer {
                 if let Some(channels) = stream_response_channels.lock().take() {
                     for channel in channels.values() {
                         let _ = channel.unbounded_send((
-                            Err(anyhow!("connection closed")),
+                            Err(anyhow::anyhow!("connection closed")),
                             oneshot::channel().0,
                         ));
                     }
@@ -187,7 +193,7 @@ impl Peer {
                             Some(outgoing) => {
                                 tracing::trace!(%connection_id, "outgoing rpc message: writing");
                                 futures::select_biased! {
-                                    result = writer.write(outgoing).fuse() => {
+                                    result = writer.write(Message::Envelope(outgoing)).fuse() => {
                                         tracing::trace!(%connection_id, "outgoing rpc message: done writing");
                                         result.context("failed to write RPC message")?;
                                         tracing::trace!(%connection_id, "keepalive interval: resetting after sending message");
@@ -475,7 +481,7 @@ impl Peer {
             connection
                 .outgoing_tx
                 // request that the message is send at some point in the future
-                .unbounded_send(Message::Envelope(envelope))
+                .unbounded_send(envelope)
                 .context("connection was closed")?;
             Ok(())
         });
@@ -524,10 +530,7 @@ impl Peer {
                 .as_mut()
                 .context("connection was closed")?
                 .insert(message_id, tx);
-            if let Err(error) = connection
-                .outgoing_tx
-                .unbounded_send(Message::Envelope(envelope))
-            {
+            if let Err(error) = connection.outgoing_tx.unbounded_send(envelope) {
                 if let Some(channels) = stream_response_channels.lock().as_mut() {
                     channels.remove(&message_id);
                 }
@@ -591,17 +594,15 @@ impl Peer {
         let message_id = connection
             .next_message_id
             .fetch_add(1, atomic::Ordering::SeqCst);
-        connection.outgoing_tx.unbounded_send(Message::Envelope(
-            message.into_envelope(message_id, None, None),
-        ))?;
+        connection
+            .outgoing_tx
+            .unbounded_send(message.into_envelope(message_id, None, None))?;
         Ok(())
     }
 
     pub fn send_dynamic(&self, receiver_id: ConnectionId, message: proto::Envelope) -> Result<()> {
         let connection = self.connection_state(receiver_id)?;
-        connection
-            .outgoing_tx
-            .unbounded_send(Message::Envelope(message))?;
+        connection.outgoing_tx.unbounded_send(message)?;
         Ok(())
     }
 
@@ -617,11 +618,7 @@ impl Peer {
             .fetch_add(1, atomic::Ordering::SeqCst);
         connection
             .outgoing_tx
-            .unbounded_send(Message::Envelope(message.into_envelope(
-                message_id,
-                None,
-                Some(sender_id.into()),
-            )))?;
+            .unbounded_send(message.into_envelope(message_id, None, Some(sender_id.into())))?;
         Ok(())
     }
 
@@ -636,11 +633,7 @@ impl Peer {
             .fetch_add(1, atomic::Ordering::SeqCst);
         connection
             .outgoing_tx
-            .unbounded_send(Message::Envelope(response.into_envelope(
-                message_id,
-                Some(receipt.message_id),
-                None,
-            )))?;
+            .unbounded_send(response.into_envelope(message_id, Some(receipt.message_id), None))?;
         Ok(())
     }
 
@@ -654,11 +647,7 @@ impl Peer {
 
         connection
             .outgoing_tx
-            .unbounded_send(Message::Envelope(message.into_envelope(
-                message_id,
-                Some(receipt.message_id),
-                None,
-            )))?;
+            .unbounded_send(message.into_envelope(message_id, Some(receipt.message_id), None))?;
         Ok(())
     }
 
@@ -673,11 +662,7 @@ impl Peer {
             .fetch_add(1, atomic::Ordering::SeqCst);
         connection
             .outgoing_tx
-            .unbounded_send(Message::Envelope(response.into_envelope(
-                message_id,
-                Some(receipt.message_id),
-                None,
-            )))?;
+            .unbounded_send(response.into_envelope(message_id, Some(receipt.message_id), None))?;
         Ok(())
     }
 
@@ -696,11 +681,7 @@ impl Peer {
             .fetch_add(1, atomic::Ordering::SeqCst);
         connection
             .outgoing_tx
-            .unbounded_send(Message::Envelope(response.into_envelope(
-                message_id,
-                Some(request_message_id),
-                None,
-            )))?;
+            .unbounded_send(response.into_envelope(message_id, Some(request_message_id), None))?;
         Ok(())
     }
 
@@ -734,8 +715,8 @@ impl Serialize for Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use async_tungstenite::tungstenite::Message as WebSocketMessage;
     use gpui::TestAppContext;
+    use tungstenite::Message as WebSocketMessage;
 
     fn init_logger() {
         zlog::init_test();

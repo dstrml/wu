@@ -432,6 +432,34 @@ mod test {
     }
 
     #[test]
+    fn paths_round_trip() -> anyhow::Result<()> {
+        use std::{
+            path::{Path, PathBuf},
+            sync::Arc,
+        };
+
+        let connection = Connection::open_memory(None);
+        let mut path = PathBuf::from("résumé/文件");
+        #[cfg(unix)]
+        {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+            path.push(OsStr::from_bytes(b"non-utf8-\xff"));
+        }
+        #[cfg(windows)]
+        {
+            use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+            path.push(OsString::from_wide(&[0xd800]));
+        }
+        let (owned, shared): (PathBuf, Arc<Path>) =
+            Statement::prepare(&connection, "SELECT ?1, ?1")?
+                .with_bindings(&path)?
+                .row()?;
+        assert_eq!(owned, path);
+        assert_eq!(shared.as_ref(), path);
+        Ok(())
+    }
+
+    #[test]
     fn blob_round_trips() {
         let connection1 = Connection::open_memory(Some("blob_round_trips"));
         connection1

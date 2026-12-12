@@ -465,10 +465,9 @@ impl WatchKey {
         // normalize before folding case. Windows (NTFS) and Linux are
         // normalization-sensitive, so there we only fold case.
         #[cfg(target_os = "macos")]
-        let folded = {
-            use unicode_normalization::UnicodeNormalization as _;
-            lossy.chars().nfc().collect::<String>().to_lowercase()
-        };
+        let folded = icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+            .normalize(&lossy)
+            .to_lowercase();
         #[cfg(not(target_os = "macos"))]
         let folded = lossy.to_lowercase();
         Self::Folded(folded.into())

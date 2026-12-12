@@ -55,7 +55,7 @@ dunce.workspace = true
 async-std.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-unicode-normalization = "0.1"
+icu_normalizer = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [package.metadata.cargo-shear]
 ignored = ["async-std"]

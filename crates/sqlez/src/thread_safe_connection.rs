@@ -1,6 +1,6 @@
 use anyhow::{Context as _, anyhow};
 use collections::HashMap;
-use futures::{Future, FutureExt, channel::oneshot};
+use futures_channel::oneshot;
 use parking_lot::{Mutex, RwLock};
 use std::{
     marker::PhantomData,
@@ -11,10 +11,7 @@ use std::{
 };
 use thread_local::ThreadLocal;
 
-use crate::{
-    connection::Connection, domain::Migrator, migrations::MigrationChangedError,
-    util::UnboundedSyncSender,
-};
+use crate::{connection::Connection, domain::Migrator, migrations::MigrationChangedError};
 
 const MIGRATION_RETRIES: usize = 10;
 const CONNECTION_INITIALIZE_RETRIES: usize = 50;
@@ -187,9 +184,9 @@ impl ThreadSafeConnection {
             Some(write_channel) => {
                 let thread_safe_connection = (*self).clone();
                 write_channel(Box::new(move || {
-                    let result = thread_safe_connection
-                        .connection()
-                        .and_then(|connection| connection.with_write(|connection| callback(connection)));
+                    let result = thread_safe_connection.connection().and_then(|connection| {
+                        connection.with_write(|connection| callback(connection))
+                    });
                     // When this is the last handle (a failed open in the builder), dropping it
                     // closes the file before the caller learns of the failure and may move it.
                     drop(thread_safe_connection);
@@ -207,11 +204,11 @@ impl ThreadSafeConnection {
         }
 
         let uri = self.uri.clone();
-        receiver.map(move |response| {
-            response.unwrap_or_else(|_canceled| {
-                Err(anyhow!("Write queue for database {uri} closed before the write ran"))
-            })
-        })
+        async move {
+            receiver.await.map_err(|_| {
+                anyhow!("Write queue for database {uri} closed before the write ran")
+            })?
+        }
     }
 
     /// The read-only connection for the current thread, opening it on first use.
@@ -334,10 +331,11 @@ pub fn background_thread_queue() -> WriteQueueConstructor {
                 }
             });
         if let Err(error) = spawned {
-            log::error!("Could not spawn the sqlez worker thread, database writes will fail: {error}");
+            log::error!(
+                "Could not spawn the sqlez worker thread, database writes will fail: {error}"
+            );
         }
 
-        let sender = UnboundedSyncSender::new(sender);
         Box::new(move |queued_write| {
             // A failed send drops the write together with its result channel, so the
             // caller awaiting it receives an error instead of hanging or panicking.

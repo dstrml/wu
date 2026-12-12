@@ -22,6 +22,7 @@ test-support = [
     "leak-detection",
     "collections/test-support",
     "http_client/test-support",
+    "scheduler/test-support",
     "wayland",
     "x11",
     "proptest",
@@ -144,12 +145,8 @@ web-sys = { version = "0.3", features = ["console"] }
 [build-dependencies]
 embed-resource = { version = "3.0", optional = true }
 
-[target.'cfg(target_os = "macos")'.build-dependencies]
-bindgen = "0.71"
-
 [package.metadata.cargo-shear]
 ignored = [
-    "bindgen",
     "font-kit",
     "getrandom",
     "objc2",

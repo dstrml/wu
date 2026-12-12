@@ -4,7 +4,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
-use util::paths::PathExt;
 
 use crate::statement::{SqlType, Statement};
 
@@ -313,6 +312,28 @@ impl<T: Bind, const COUNT: usize> Bind for [T; COUNT] {
     }
 }
 
+fn path_from_bytes(bytes: &[u8]) -> Result<&Path> {
+    #[cfg(target_family = "wasm")]
+    {
+        Ok(Path::new(std::str::from_utf8(bytes)?))
+    }
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        Ok(Path::new(OsStr::from_bytes(bytes)))
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use tendril::fmt::{Format, WTF8};
+        anyhow::ensure!(WTF8::validate(bytes), "Invalid WTF-8 sequence: {bytes:?}");
+        // SAFETY: Windows encodes paths as WTF-8, validated above.
+        Ok(Path::new(unsafe {
+            OsStr::from_encoded_bytes_unchecked(bytes)
+        }))
+    }
+}
+
 impl StaticColumnCount for &Path {}
 impl Bind for &Path {
     fn bind(&self, statement: &Statement, start_index: i32) -> Result<i32> {
@@ -332,7 +353,7 @@ impl Column for Arc<Path> {
     fn column(statement: &mut Statement, start_index: i32) -> Result<(Self, i32)> {
         let blob = statement.column_blob(start_index)?;
 
-        PathBuf::try_from_bytes(blob).map(|path| (Arc::from(path.as_path()), start_index + 1))
+        Ok((Arc::from(path_from_bytes(blob)?), start_index + 1))
     }
 }
 
@@ -347,7 +368,7 @@ impl Column for PathBuf {
     fn column(statement: &mut Statement, start_index: i32) -> Result<(Self, i32)> {
         let blob = statement.column_blob(start_index)?;
 
-        PathBuf::try_from_bytes(blob).map(|path| (path, start_index + 1))
+        Ok((path_from_bytes(blob)?.to_owned(), start_index + 1))
     }
 }
 

@@ -1,8 +1,12 @@
+#[cfg(feature = "auth")]
 pub mod auth;
+#[cfg(any(test, feature = "websocket"))]
 mod conn;
+#[cfg(any(test, feature = "websocket"))]
 mod message_stream;
 mod peer;
 
+#[cfg(any(test, feature = "websocket"))]
 pub use conn::Connection;
 pub use peer::*;
 pub use proto;

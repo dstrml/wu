@@ -6,7 +6,7 @@ mod wu;
 
 use anyhow::{Context as _, Result};
 use clap::Parser;
-use cli::FORCE_CLI_MODE_ENV_VAR_NAME;
+use cli_protocol::FORCE_CLI_MODE_ENV_VAR_NAME;
 use client::{Client, ProxySettings, UserStore};
 use collections::HashMap;
 use db::kvp::KeyValueStore;

@@ -31,6 +31,7 @@ test-support = [
     "title_bar/test-support",
 ]
 visual-tests = [
+    "dep:env_logger",
     "gpui/test-support",
     "gpui_platform/test-support",
     "dep:image",
@@ -68,7 +69,7 @@ breadcrumbs.workspace = true
 call_hierarchy.workspace = true
 chrono.workspace = true
 clap.workspace = true
-cli.workspace = true
+cli_protocol.workspace = true
 client.workspace = true
 clock = { workspace = true, optional = true }
 collections.workspace = true
@@ -83,7 +84,7 @@ debugger_ui.workspace = true
 diagnostics.workspace = true
 editor.workspace = true
 encoding_selector.workspace = true
-env_logger.workspace = true
+env_logger = { workspace = true, optional = true }
 extension.workspace = true
 extension_host.workspace = true
 extensions_ui.workspace = true
@@ -201,6 +202,9 @@ windows.workspace = true
 gpui = { workspace = true, features = ["windows-manifest"] }
 
 [build-dependencies]
+# Match target features so native builds can reuse the regex and indexmap dependency trees.
+hashbrown = { version = "0.17", default-features = false, features = ["serde"] }
+memchr = "2"
 windows_resources = { path = "../windows_resources" }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
@@ -209,8 +213,7 @@ ashpd.workspace = true
 image.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.build-dependencies]
-image.workspace = true
-
+image = { version = "0.25.1", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "linux")'.build-dependencies]
 pkg-config = "0.3.22"
@@ -218,6 +221,7 @@ pkg-config = "0.3.22"
 [dev-dependencies]
 activity_indicator = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
+env_logger.workspace = true
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 image_viewer = { workspace = true, features = ["test-support"] }
@@ -254,4 +258,4 @@ osx_info_plist_exts = ["resources/info/*"]
 osx_url_schemes = ["wu"]
 
 [package.metadata.cargo-shear]
-ignored = ["profiling", "tracing"]
+ignored = ["hashbrown", "memchr", "profiling", "tracing"]

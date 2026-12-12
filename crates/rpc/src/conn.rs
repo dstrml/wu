@@ -1,5 +1,5 @@
-use async_tungstenite::tungstenite::Message as WebSocketMessage;
 use futures::{SinkExt as _, StreamExt as _};
+use tungstenite::Message as WebSocketMessage;
 
 pub struct Connection {
     pub(crate) tx:

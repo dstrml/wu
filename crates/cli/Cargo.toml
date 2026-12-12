@@ -22,17 +22,17 @@ default = []
 
 [dependencies]
 anyhow.workspace = true
-askpass.workspace = true
+askpass = { path = "../askpass", default-features = false }
 clap.workspace = true
 clap_complete.workspace = true
 clap_complete_nushell.workspace = true
+cli_protocol.workspace = true
 collections.workspace = true
 console.workspace = true
 dialoguer.workspace = true
-ipc-channel = "0.19"
 parking_lot.workspace = true
 paths.workspace = true
-release_channel.workspace = true
+release_channel = { path = "../release_channel", default-features = false }
 serde.workspace = true
 util.workspace = true
 tempfile.workspace = true

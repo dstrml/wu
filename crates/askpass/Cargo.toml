@@ -11,23 +11,39 @@ workspace = true
 [lib]
 path = "src/askpass.rs"
 
+[features]
+default = ["gpui"]
+gpui = [
+    "dep:anyhow",
+    "dep:futures",
+    "dep:gpui",
+    "dep:i18n",
+    "dep:log",
+    "dep:smol",
+    "dep:tempfile",
+    "dep:util",
+    "dep:which",
+    "dep:windows",
+    "dep:zeroize",
+]
+
 [dependencies]
-anyhow.workspace = true
-futures.workspace = true
-gpui.workspace = true
-i18n.workspace = true
+anyhow = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+gpui = { workspace = true, optional = true }
+i18n = { workspace = true, optional = true }
 net.workspace = true
-smol.workspace = true
-log.workspace = true
-tempfile.workspace = true
-util.workspace = true
-zeroize.workspace = true
+smol = { workspace = true, optional = true }
+log = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+util = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-which.workspace = true
+which = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows.workspace = true
+windows = { workspace = true, optional = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

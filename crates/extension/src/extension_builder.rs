@@ -248,8 +248,7 @@ impl ExtensionBuilder {
         let component_bytes =
             fs::read(&wasm_path).with_context(|| format!("reading output module {wasm_path:?}"))?;
 
-        let component_bytes = self
-            .strip_custom_sections(&component_bytes)
+        let component_bytes = Self::strip_custom_sections(&component_bytes)
             .context("stripping debug sections from wasm component")?;
 
         let wasm_extension_api_version =
@@ -559,7 +558,7 @@ impl ExtensionBuilder {
 
     // This was adapted from:
     // https://github.com/bytecodealliance/wasm-tools/blob/e8809bb17fcf69aa8c85cd5e6db7cff5cf36b1de/src/bin/wasm-tools/strip.rs
-    fn strip_custom_sections(&self, input: &Vec<u8>) -> Result<Vec<u8>> {
+    fn strip_custom_sections(input: &[u8]) -> Result<Vec<u8>> {
         use wasmparser::Payload::*;
 
         let strip_custom_section = |name: &str| {
@@ -816,6 +815,29 @@ mod tests {
         ExtensionManifest, ExtensionSnippets,
         extension_builder::{file_newer_than_deps, installed_wasi_sdk_version, populate_defaults},
     };
+
+    #[test]
+    fn extension_version_survives_stripping() -> anyhow::Result<()> {
+        use crate::parse_wasm_extension_version;
+        use wasm_encoder::{Component, CustomSection, Module, ModuleSection};
+
+        let mut module = Module::new();
+        module.section(&CustomSection {
+            name: "zed:api-version".into(),
+            data: (&[0, 1, 0, 2, 1, 0][..]).into(),
+        });
+        let mut component = Component::new();
+        component.section(&ModuleSection(&module));
+        let mut bytes = super::ExtensionBuilder::strip_custom_sections(&component.finish())?;
+        assert_eq!(
+            parse_wasm_extension_version("test", &bytes)?,
+            semver::Version::new(1, 2, 256)
+        );
+
+        bytes.push(0);
+        assert!(parse_wasm_extension_version("test", &bytes).is_err());
+        Ok(())
+    }
 
     #[test]
     fn test_file_newer_than_deps() {
