@@ -4,6 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Fix editor gutter diffs for git-crypt files in trusted worktrees.
+
 ## 1.8.0 - 2026-12-11
 
 - Fix Cmd+Delete not discarding a file diff in the git panel.
