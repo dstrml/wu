@@ -3048,9 +3048,12 @@ impl GitStore {
             {
                 if let Some(repo) = self.repositories.get(repo_id) {
                     let repository_state = repo.read(cx).repository_state.clone();
-                    cx.background_spawn(async move {
+                    let repo = repo.downgrade();
+                    cx.spawn(async move |_, cx| {
                         if let Ok(RepositoryState::Local(state)) = repository_state.await {
                             state.backend.set_trusted(is_trusted);
+                            repo.update(cx, |repo, cx| repo.reload_buffer_diff_bases(cx))
+                                .ok();
                         }
                     })
                     .detach();

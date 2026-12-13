@@ -1638,8 +1638,11 @@ mod git_worktrees {
 }
 
 mod trust_tests {
+    use std::path::Path;
+
     use collections::HashSet;
     use fs::FakeFs;
+    use git::repository::repo_path;
     use gpui::TestAppContext;
     use project::trusted_worktrees::*;
 
@@ -1838,6 +1841,73 @@ mod trust_tests {
                 repo.is_trusted(),
                 "repository should be trusted again after second trust"
             );
+        });
+    }
+
+    #[gpui::test]
+    async fn test_trusting_worktree_reloads_diff_bases(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/project"),
+            json!({
+                ".git": {},
+                "a.txt": "hello\n",
+            }),
+        )
+        .await;
+        let dot_git = Path::new(path!("/project/.git"));
+        fs.set_index_for_repo(dot_git, &[("a.txt", "hello\n".into())]);
+
+        cx.update(|cx| {
+            init(DbTrustedPaths::default(), cx);
+        });
+
+        let project =
+            Project::test_with_worktree_trust(fs.clone(), [path!("/project").as_ref()], cx).await;
+        cx.executor().run_until_parked();
+
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer(path!("/project/a.txt"), cx)
+            })
+            .await
+            .unwrap();
+        let unstaged_diff = project
+            .update(cx, |project, cx| {
+                project.open_unstaged_diff(buffer.clone(), cx)
+            })
+            .await
+            .unwrap();
+        cx.executor().run_until_parked();
+        unstaged_diff.update(cx, |diff, cx| {
+            assert_eq!(diff.base_text_string(cx).as_deref(), Some("hello\n"));
+        });
+
+        fs.with_git_state(dot_git, false, |state| {
+            state
+                .index_contents
+                .insert(repo_path("a.txt"), b"changed\n".to_vec());
+        })
+        .unwrap();
+
+        let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+        let worktree_id = worktree_store.read_with(cx, |store, cx| {
+            store.worktrees().next().unwrap().read(cx).id()
+        });
+        let trusted_worktrees = cx
+            .update(|cx| TrustedWorktrees::try_get_global(cx).expect("trust global should be set"));
+        trusted_worktrees.update(cx, |store, cx| {
+            store.trust(
+                &worktree_store,
+                HashSet::from_iter([PathTrust::Worktree(worktree_id)]),
+                cx,
+            );
+        });
+        cx.executor().run_until_parked();
+
+        unstaged_diff.update(cx, |diff, cx| {
+            assert_eq!(diff.base_text_string(cx).as_deref(), Some("changed\n"));
         });
     }
 }
