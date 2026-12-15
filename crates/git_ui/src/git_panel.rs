@@ -1618,6 +1618,27 @@ pub(crate) fn commit_message_editor(
     commit_editor
 }
 
+/// The label for `repository`, disambiguated against every other repository in
+/// the project.
+fn repository_display_name(
+    repository: Option<&Entity<Repository>>,
+    project: &Entity<Project>,
+    cx: &App,
+) -> SharedString {
+    let Some(repository) = repository else {
+        return SharedString::default();
+    };
+    let id = repository.read(cx).id;
+    project
+        .read(cx)
+        .git_store()
+        .read(cx)
+        .display_names(cx)
+        .get(&id)
+        .cloned()
+        .unwrap_or_else(|| repository.read(cx).display_name())
+}
+
 impl GitPanel {
     // Only the test-support constructors call this thin wrapper now; production
     // registration goes through `new_with_serialized_panel` directly. Gate it to
@@ -6856,6 +6877,7 @@ impl GitPanel {
         if git_store.repositories().len() < 2 {
             return None;
         }
+        let display_names = git_store.display_names(cx);
         let mut repositories = git_store
             .repositories()
             .values()
@@ -6864,7 +6886,11 @@ impl GitPanel {
         repositories.sort_by_cached_key(|repository| {
             let repository = repository.read(cx);
             (
-                repository.display_name().to_lowercase(),
+                display_names
+                    .get(&repository.id)
+                    .cloned()
+                    .unwrap_or_else(|| repository.display_name())
+                    .to_lowercase(),
                 repository.work_directory_abs_path.clone(),
             )
         });
@@ -6903,11 +6929,11 @@ impl GitPanel {
                 .id("repositories-list")
                 .max_h(self.list_item_height() * 5.)
                 .overflow_y_scroll()
-                .children(
-                    repositories
-                        .into_iter()
-                        .map(|repository| self.render_repository_row(repository, cx)),
-                )
+                .children(repositories.into_iter().map(|repository| {
+                    let display_name =
+                        repository_display_name(Some(&repository), &self.project, cx);
+                    self.render_repository_row(repository, display_name, cx)
+                }))
         });
 
         Some(
@@ -6923,10 +6949,15 @@ impl GitPanel {
         )
     }
 
-    fn render_repository_row(&self, repository: Entity<Repository>, cx: &App) -> AnyElement {
+    fn render_repository_row(
+        &self,
+        repository: Entity<Repository>,
+        display_name: SharedString,
+        cx: &App,
+    ) -> AnyElement {
         let is_active = self.active_repository.as_ref() == Some(&repository);
         let snapshot = repository.read(cx);
-        let name = snapshot.display_name();
+        let name = display_name;
         let path: SharedString = snapshot
             .work_directory_abs_path
             .to_string_lossy()
@@ -7035,9 +7066,7 @@ impl GitPanel {
 
         let git_panel = cx.entity();
         let display_name = SharedString::from(Arc::from(
-            active_repository
-                .read(cx)
-                .display_name()
+            repository_display_name(Some(&active_repository), &self.project, cx)
                 .trim_end_matches("/"),
         ));
         let editor_is_long = self.commit_editor.update(cx, |editor, cx| {
