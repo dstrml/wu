@@ -139,6 +139,8 @@ Other entities can then register a callback to handle these events by doing `cx.
 
 When an agent opens or updates a pull request, it must:
 
+- Follow [CONTRIBUTING.md](CONTRIBUTING.md).
+- Never add itself or any other agent as a commit author or co-author (`Co-Authored-By:`), and never add "Generated with" lines to commits or pull requests.
 - Use a clear, correctly capitalized, imperative PR title (for example, `Fix crash in project panel`).
 - Avoid conventional commit prefixes in PR titles (`fix:`, `feat:`, `docs:`, etc.).
 - Avoid trailing punctuation in PR titles.

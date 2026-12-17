@@ -16,6 +16,7 @@
 
 ## Self-Review Checklist:
 
+- [ ] I've read and followed [CONTRIBUTING.md](../blob/main/CONTRIBUTING.md)
 - [ ] I've reviewed my own diff for quality, security, and reliability
 - [ ] Unsafe blocks (if any) have justifying comments
 - [ ] The content follows Wu's existing UI conventions and the [icon guidelines](../blob/main/crates/icons/README.md)
