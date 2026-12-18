@@ -11,7 +11,7 @@ use crate::git_panel_settings::GitPanelScrollbarAccessor;
 use crate::history_graph::{GraphPalette, HistoryGraph};
 use crate::project_diff::{DeployBranchDiff, Diff, ProjectDiff};
 use crate::remote_output::{self, RemoteAction, SuccessMessage};
-use crate::solo_diff_view::SoloDiffView;
+use crate::solo_diff_view::{SoloDiffBase, SoloDiffView};
 use crate::staged_diff::StagedDiff;
 use crate::unstaged_diff::UnstagedDiff;
 use crate::{branch_picker, picker_prompt, render_remote_button};
@@ -2917,15 +2917,23 @@ impl GitPanel {
         cx: &mut Context<Self>,
     ) {
         maybe!({
-            let entry = self
-                .entries
-                .get(self.selected_entry?)?
-                .status_entry()?
-                .clone();
+            let selected_index = self.selected_entry?;
+            let entry = self.entries.get(selected_index)?.status_entry()?.clone();
             let repository = self.active_repository.clone()?;
+            let base = if self.section_for_entry_index(selected_index) == Some(Section::Staged) {
+                SoloDiffBase::Head
+            } else {
+                SoloDiffBase::for_status(entry.status)
+            };
 
-            let open =
-                SoloDiffView::open_or_focus(entry, repository, self.workspace.clone(), window, cx);
+            let open = SoloDiffView::open_or_focus(
+                entry,
+                base,
+                repository,
+                self.workspace.clone(),
+                window,
+                cx,
+            );
             cx.spawn_in(window, async move |this, cx| {
                 open.await?;
                 if keep_panel_focused {
@@ -13151,6 +13159,87 @@ mod tests {
         });
         panel.update_in(cx, |panel, window, cx| {
             assert!(panel.focus_handle.contains_focused(window, cx));
+        });
+    }
+
+    #[gpui::test]
+    async fn test_file_diff_click_compares_partially_staged_file_with_index(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            path!("/project"),
+            json!({
+                ".git": {},
+                "new.txt": "one\nTWO\nthree\n",
+            }),
+        )
+        .await;
+        fs.set_index_for_repo(
+            path!("/project/.git").as_ref(),
+            &[("new.txt", "one\ntwo\nthree\n".into())],
+        );
+
+        let project = Project::test(fs.clone(), [Path::new(path!("/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        cx.update(|_window, cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings
+                        .git_panel
+                        .get_or_insert_default()
+                        .entry_primary_click_action = Some(GitPanelClickBehavior::FileDiff);
+                })
+            });
+        });
+        cx.run_until_parked();
+
+        let panel = workspace.update_in(cx, GitPanel::new);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.add_panel(panel.clone(), window, cx);
+            workspace.open_panel::<GitPanel>(window, cx);
+        });
+        await_git_panel_entries(&panel, cx).await;
+
+        let click_file = |panel: &mut GitPanel, window: &mut Window, cx: &mut Context<GitPanel>| {
+            panel.selected_entry = panel.entries.iter().position(|entry| {
+                entry
+                    .status_entry()
+                    .is_some_and(|entry| entry.repo_path == repo_path("new.txt"))
+            });
+            panel.open_selected_entry_on_click(false, window, cx);
+        };
+
+        panel.update_in(cx, click_file);
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let solo_diff = workspace
+                .active_item_as::<SoloDiffView>(cx)
+                .expect("SoloDiffView should be active");
+            assert_eq!(solo_diff.read(cx).hunk_rows(cx), [1..2]);
+        });
+
+        fs.set_index_for_repo(
+            path!("/project/.git").as_ref(),
+            &[("new.txt", "one\nTWO\nthree\n".into())],
+        );
+        cx.run_until_parked();
+        await_git_panel_entries(&panel, cx).await;
+
+        panel.update_in(cx, click_file);
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let solo_diff = workspace
+                .active_item_as::<SoloDiffView>(cx)
+                .expect("SoloDiffView should be active");
+            assert_eq!(solo_diff.read(cx).hunk_rows(cx), [0..3]);
+            assert_eq!(workspace.items_of_type::<SoloDiffView>(cx).count(), 1);
         });
     }
 

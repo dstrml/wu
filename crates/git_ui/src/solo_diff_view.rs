@@ -1,15 +1,19 @@
-use crate::{git_panel::GitStatusEntry, git_panel_settings::GitPanelSettings, git_status_icon};
+use crate::{
+    git_panel::GitStatusEntry, git_panel_settings::GitPanelSettings, git_status_icon,
+    unstaged_diff::UnstagedDiffHunkRenderer,
+};
 use anyhow::{Context as _, Result};
-use buffer_diff::DiffHunkSecondaryStatus;
+use buffer_diff::{BufferDiff, DiffHunkSecondaryStatus};
 use editor::{
-    DiffStyleControls, Direction, Editor, EditorEvent, EditorSettings, SplittableEditor,
-    ToggleSplitDiff,
+    DefaultDiffHunkRenderer, DiffHunkRenderer, DiffStyleControls, Direction, Editor, EditorEvent,
+    EditorSettings, SplittableEditor, ToggleSplitDiff,
     actions::{GoToHunk, GoToPreviousHunk},
     file_status_label_color,
 };
 use git::{
     Commit, Restore, StageAndNext, StageFile, ToggleStaged, UnstageAndNext, UnstageFile,
-    repository::RepoPath, status::StageStatus,
+    repository::RepoPath,
+    status::{FileStatus, StageStatus},
 };
 use gpui::{
     Action, App, AppContext as _, Context, Empty, Entity, EventEmitter, FocusHandle, Focusable,
@@ -38,12 +42,48 @@ use workspace::{
     searchable::SearchableItemHandle,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SoloDiffBase {
+    Head,
+    Index,
+}
+
+impl SoloDiffBase {
+    pub(crate) fn for_status(status: FileStatus) -> Self {
+        match status.staging() {
+            StageStatus::PartiallyStaged => Self::Index,
+            StageStatus::Staged | StageStatus::Unstaged => Self::Head,
+        }
+    }
+
+    fn open_diff(
+        self,
+        project: &mut Project,
+        buffer: Entity<Buffer>,
+        cx: &mut Context<Project>,
+    ) -> Task<Result<Entity<BufferDiff>>> {
+        match self {
+            Self::Head => project.open_uncommitted_diff(buffer, cx),
+            Self::Index => project.open_unstaged_diff(buffer, cx),
+        }
+    }
+
+    fn hunk_renderer(self) -> Arc<dyn DiffHunkRenderer> {
+        match self {
+            Self::Head => Arc::new(DefaultDiffHunkRenderer),
+            Self::Index => Arc::new(UnstagedDiffHunkRenderer),
+        }
+    }
+}
+
 pub struct SoloDiffView {
+    project: Entity<Project>,
     repository: Entity<Repository>,
     repository_id: RepositoryId,
     repo_path: RepoPath,
+    base: SoloDiffBase,
     buffer: Entity<Buffer>,
-    diff: Entity<buffer_diff::BufferDiff>,
+    diff: Entity<BufferDiff>,
     editor: Entity<SplittableEditor>,
     workspace: WeakEntity<Workspace>,
     showing_full_file: bool,
@@ -51,8 +91,9 @@ pub struct SoloDiffView {
 }
 
 impl SoloDiffView {
-    pub fn open_or_focus(
+    pub(crate) fn open_or_focus(
         entry: GitStatusEntry,
+        base: SoloDiffBase,
         repository: Entity<Repository>,
         workspace: WeakEntity<Workspace>,
         window: &mut Window,
@@ -71,7 +112,11 @@ impl SoloDiffView {
                 workspace.activate_item(&existing, true, true, window, cx);
             });
             existing.focus_handle(cx).focus(window, cx);
-            return Task::ready(Ok(existing));
+            let set_base = existing.update(cx, |existing, cx| existing.set_base(base, cx));
+            return cx.spawn(async move |_| {
+                set_base.await?;
+                Ok(existing)
+            });
         }
 
         let Some(project_path) = repository
@@ -94,7 +139,7 @@ impl SoloDiffView {
                 .await?;
             let diff = project
                 .update(cx, |project, cx| {
-                    project.open_uncommitted_diff(buffer.clone(), cx)
+                    base.open_diff(project, buffer.clone(), cx)
                 })
                 .await?;
 
@@ -105,6 +150,7 @@ impl SoloDiffView {
                         project,
                         repository,
                         repo_path,
+                        base,
                         buffer,
                         diff,
                         workspace_handle,
@@ -123,8 +169,9 @@ impl SoloDiffView {
         project: Entity<Project>,
         repository: Entity<Repository>,
         repo_path: RepoPath,
+        base: SoloDiffBase,
         buffer: Entity<Buffer>,
-        diff: Entity<buffer_diff::BufferDiff>,
+        diff: Entity<BufferDiff>,
         workspace: Entity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -142,6 +189,9 @@ impl SoloDiffView {
                 window,
                 cx,
             );
+            if base != SoloDiffBase::Head {
+                editor.set_diff_hunk_renderer(Some(base.hunk_renderer()), cx);
+            }
             editor.rhs_editor().update(cx, |editor, cx| {
                 editor.set_should_serialize(false, cx);
                 editor.set_allow_git_diff_scrollbar_markers(showing_full_file, cx);
@@ -174,9 +224,11 @@ impl SoloDiffView {
             });
 
         Self {
+            project,
             repository,
             repository_id,
             repo_path,
+            base,
             buffer,
             diff,
             editor,
@@ -188,7 +240,7 @@ impl SoloDiffView {
 
     fn build_multibuffer(
         buffer: Entity<Buffer>,
-        diff: Entity<buffer_diff::BufferDiff>,
+        diff: Entity<BufferDiff>,
         showing_full_file: bool,
         cx: &mut Context<MultiBuffer>,
     ) -> MultiBuffer {
@@ -203,7 +255,7 @@ impl SoloDiffView {
 
     fn excerpt_ranges(
         buffer: &Entity<Buffer>,
-        diff: &Entity<buffer_diff::BufferDiff>,
+        diff: &Entity<BufferDiff>,
         showing_full_file: bool,
         cx: &App,
     ) -> (Vec<Range<Point>>, u32) {
@@ -219,7 +271,7 @@ impl SoloDiffView {
 
     fn hunk_ranges(
         buffer: &Entity<Buffer>,
-        diff: &Entity<buffer_diff::BufferDiff>,
+        diff: &Entity<BufferDiff>,
         cx: &App,
     ) -> Vec<Range<Point>> {
         let buffer = buffer.read(cx);
@@ -239,6 +291,36 @@ impl SoloDiffView {
             return;
         }
 
+        self.showing_full_file = showing_full_file;
+        self.reset_excerpts(cx);
+        cx.notify();
+    }
+
+    fn set_base(&mut self, base: SoloDiffBase, cx: &mut Context<Self>) -> Task<Result<()>> {
+        if self.base == base {
+            return Task::ready(Ok(()));
+        }
+
+        let buffer = self.buffer.clone();
+        let open_diff = self
+            .project
+            .update(cx, |project, cx| base.open_diff(project, buffer, cx));
+        cx.spawn(async move |this, cx| {
+            let diff = open_diff.await?;
+            this.update(cx, |this, cx| {
+                this.base = base;
+                this.diff = diff;
+                this.editor.update(cx, |editor, cx| {
+                    editor.set_diff_hunk_renderer(Some(base.hunk_renderer()), cx);
+                });
+                this.reset_excerpts(cx);
+                cx.notify();
+            })
+        })
+    }
+
+    fn reset_excerpts(&self, cx: &mut Context<Self>) {
+        let showing_full_file = self.showing_full_file;
         let (ranges, context_line_count) =
             Self::excerpt_ranges(&self.buffer, &self.diff, showing_full_file, cx);
 
@@ -257,9 +339,14 @@ impl SoloDiffView {
                 editor.set_allow_git_diff_scrollbar_markers(showing_full_file, cx);
             });
         });
+    }
 
-        self.showing_full_file = showing_full_file;
-        cx.notify();
+    #[cfg(test)]
+    pub(crate) fn hunk_rows(&self, cx: &App) -> Vec<Range<u32>> {
+        Self::hunk_ranges(&self.buffer, &self.diff, cx)
+            .into_iter()
+            .map(|range| range.start.row..range.end.row)
+            .collect()
     }
 
     fn matches(&self, repository: &Entity<Repository>, repo_path: &RepoPath, cx: &App) -> bool {
@@ -294,7 +381,14 @@ impl SoloDiffView {
 
         let mut stage = false;
         let mut unstage = false;
+        let mut restore = false;
         for hunk in editor.diff_hunks_in_ranges(&ranges, &snapshot) {
+            if self.base == SoloDiffBase::Index {
+                stage = true;
+                restore |= !hunk.is_created_file();
+                continue;
+            }
+            restore = true;
             match hunk.status.secondary {
                 DiffHunkSecondaryStatus::HasSecondaryHunk
                 | DiffHunkSecondaryStatus::SecondaryHunkAdditionPending => {
@@ -321,7 +415,7 @@ impl SoloDiffView {
         SoloDiffButtonStates {
             stage,
             unstage,
-            restore: stage || unstage,
+            restore,
             prev_next,
             selection,
             stage_file: stage_status.has_unstaged(),
@@ -604,11 +698,12 @@ impl Render for SoloDiffStyleToolbar {
             return Empty.into_any_element();
         };
 
-        let (editor_entity, showing_full_file, status) = {
+        let (editor_entity, showing_full_file, base, status) = {
             let solo_diff = solo_diff.read(cx);
             (
                 solo_diff.editor.clone(),
                 solo_diff.showing_full_file,
+                solo_diff.base,
                 solo_diff
                     .repository
                     .read(cx)
@@ -643,6 +738,13 @@ impl Render for SoloDiffStyleToolbar {
                 show_status_icon.then_some(status).flatten(),
                 |this, status| this.child(git_status_icon(status)),
             )
+            .when(base == SoloDiffBase::Index, |this| {
+                this.child(
+                    Label::new(t!("Unstaged Changes"))
+                        .size(LabelSize::Small)
+                        .color(Color::Muted),
+                )
+            })
             .into_any_element()
     }
 }
@@ -765,7 +867,10 @@ impl Render for SoloDiffGitToolbar {
             .repository
             .read(cx)
             .status_for_path(&solo_diff.repo_path);
-        let diff_stat = status_entry.and_then(|entry| entry.diff_stat);
+        let diff_stat = status_entry.and_then(|entry| match solo_diff.base {
+            SoloDiffBase::Head => entry.diff_stat,
+            SoloDiffBase::Index => entry.unstaged_diff_stat,
+        });
 
         h_flex()
             .my_neg_1()
