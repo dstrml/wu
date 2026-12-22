@@ -1735,11 +1735,13 @@ impl WorkspaceDb {
                 container_id: identity_container_id,
                 name: identity_name,
                 remote_user,
+                wsl_distro,
             } => {
                 kind = RemoteConnectionKind::Docker;
                 container_id = Some(identity_container_id);
                 name = Some(identity_name);
                 user = Some(remote_user);
+                distro = wsl_distro;
             }
             #[cfg(any(test, feature = "test-support"))]
             RemoteConnectionIdentity::Mock { id } => {
@@ -2030,6 +2032,7 @@ impl WorkspaceDb {
                     upload_binary_over_docker_exec: false,
                     use_podman: use_podman?,
                     remote_env,
+                    wsl_distro: distro,
                 }))
             }
         }

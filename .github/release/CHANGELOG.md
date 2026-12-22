@@ -6,6 +6,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 - Fix editor gutter diffs for git-crypt files in trusted worktrees.
 - Show only unstaged changes in the file diff.
+- Fix Attach to Running Container using the Windows Docker in a WSL window.
 
 ## 1.8.0 - 2026-12-11
 

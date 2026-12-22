@@ -27,7 +27,7 @@ use rpc::proto::Envelope;
 
 use crate::{
     RemoteArch, RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions, RemoteOs,
-    RemotePlatform,
+    RemotePlatform, WslConnectionOptions,
     remote_client::{CommandTemplate, Interactive},
     transport::parse_platform,
 };
@@ -51,6 +51,49 @@ pub struct DockerConnectionOptions {
     pub upload_binary_over_docker_exec: bool,
     pub use_podman: bool,
     pub remote_env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub wsl_distro: Option<String>,
+}
+
+impl DockerConnectionOptions {
+    fn container_cli(&self) -> &'static str {
+        if self.use_podman { "podman" } else { "docker" }
+    }
+
+    fn container_program(&self) -> (String, Vec<String>) {
+        match &self.wsl_distro {
+            Some(distro) => (
+                "wsl.exe".to_string(),
+                vec![
+                    "--distribution".to_string(),
+                    distro.clone(),
+                    "--exec".to_string(),
+                    self.container_cli().to_string(),
+                ],
+            ),
+            None => (self.container_cli().to_string(), Vec::new()),
+        }
+    }
+
+    fn container_command(&self) -> util::command::Command {
+        let (program, args) = self.container_program();
+        let mut command = util::command::new_command(program);
+        command.args(args);
+        command
+    }
+
+    async fn host_path_for_cli(&self, path: String) -> Result<String> {
+        match &self.wsl_distro {
+            Some(distro) => {
+                let options = WslConnectionOptions {
+                    distro_name: distro.clone(),
+                    user: None,
+                };
+                options.abs_windows_path_to_wsl_path(Path::new(&path)).await
+            }
+            None => Ok(path),
+        }
+    }
 }
 
 pub(crate) struct DockerExecConnection {
@@ -115,11 +158,7 @@ impl DockerExecConnection {
     }
 
     fn docker_cli(&self) -> &str {
-        if self.connection_options.use_podman {
-            "podman"
-        } else {
-            "docker"
-        }
+        self.connection_options.container_cli()
     }
 
     /// Run a shell command inside the container and reliably extract its output
@@ -429,12 +468,12 @@ impl DockerExecConnection {
     }
 
     async fn upload_and_chown(
-        docker_cli: String,
         connection_options: DockerConnectionOptions,
         src_path: String,
         dst_path: String,
     ) -> Result<()> {
-        let mut command = util::command::new_command(&docker_cli);
+        let src_path = connection_options.host_path_for_cli(src_path).await?;
+        let mut command = connection_options.container_command();
         command.kill_on_drop(true);
         command.arg("cp");
         command.arg("-a");
@@ -454,7 +493,7 @@ impl DockerExecConnection {
             );
         }
 
-        let mut chown_command = util::command::new_command(&docker_cli);
+        let mut chown_command = connection_options.container_command();
         chown_command.kill_on_drop(true);
         chown_command.args(["exec", "-u", "root"]);
         chown_command.arg(connection_options.container_id);
@@ -486,7 +525,6 @@ impl DockerExecConnection {
         let full_server_path = format!("{}/{}", remote_dir_for_server, dest_path_str);
 
         Self::upload_and_chown(
-            self.docker_cli().to_string(),
             self.connection_options.clone(),
             src_path_display,
             full_server_path,
@@ -499,7 +537,7 @@ impl DockerExecConnection {
         subcommand: &str,
         args: &[impl AsRef<str>],
     ) -> Result<String> {
-        let mut command = util::command::new_command(self.docker_cli());
+        let mut command = self.connection_options.container_command();
         command.arg(subcommand);
         for arg in args {
             command.arg(arg.as_ref());
@@ -708,7 +746,7 @@ impl RemoteConnection for DockerExecConnection {
         if reconnect {
             docker_args.push("--reconnect".to_string());
         }
-        let mut command = util::command::new_command(self.docker_cli());
+        let mut command = self.connection_options.container_command();
         command
             .kill_on_drop(true)
             .stdin(Stdio::piped())
@@ -753,7 +791,6 @@ impl RemoteConnection for DockerExecConnection {
         let src_path_display = src_path.display().to_string();
 
         let upload_task = Self::upload_and_chown(
-            self.docker_cli().to_string(),
             self.connection_options.clone(),
             src_path_display,
             dest_path_str,
@@ -808,11 +845,12 @@ impl RemoteConnection for DockerExecConnection {
             inner_program.push("-l".to_string());
         };
 
-        let mut docker_args = vec![
+        let (program, mut docker_args) = self.connection_options.container_program();
+        docker_args.extend([
             "exec".to_string(),
             "-u".to_string(),
             self.connection_options.remote_user.clone(),
-        ];
+        ]);
 
         if let Some(parsed_working_dir) = parsed_working_dir {
             docker_args.push("-w".to_string());
@@ -831,7 +869,7 @@ impl RemoteConnection for DockerExecConnection {
         docker_args.append(&mut inner_program);
 
         Ok(CommandTemplate {
-            program: self.docker_cli().to_string(),
+            program,
             args: docker_args,
             // Docker-exec pipes in environment via the "-e" argument
             env: Default::default(),
@@ -1046,6 +1084,67 @@ mod tests {
         );
     }
 
+    #[test]
+    fn runs_container_cli_inside_wsl_distro() {
+        let mut connection = connection(&[]);
+        connection.connection_options.wsl_distro = Some("archlinux".to_string());
+
+        let command = connection
+            .build_command(
+                Some("ls".to_string()),
+                &["-la".to_string()],
+                &HashMap::default(),
+                None,
+                None,
+                Interactive::No,
+            )
+            .unwrap();
+        assert_eq!(command.program, "wsl.exe");
+        assert_eq!(
+            command.args,
+            vec![
+                "--distribution",
+                "archlinux",
+                "--exec",
+                "docker",
+                "exec",
+                "-u",
+                "user",
+                "-i",
+                "container_id",
+                "ls",
+                "-la"
+            ]
+        );
+
+        connection.connection_options.use_podman = true;
+        assert_eq!(
+            connection.connection_options.container_program(),
+            (
+                "wsl.exe".to_string(),
+                vec![
+                    "--distribution".to_string(),
+                    "archlinux".to_string(),
+                    "--exec".to_string(),
+                    "podman".to_string()
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn runs_host_container_cli_without_wsl_distro() {
+        let connection = connection(&[]);
+        let command = connection
+            .build_command(None, &[], &HashMap::default(), None, None, Interactive::Yes)
+            .unwrap();
+        assert_eq!(command.program, "docker");
+        assert_eq!(
+            command.args,
+            vec!["exec", "-u", "user", "-it", "container_id", "/bin/sh", "-l"]
+        );
+    }
+
     fn connection(remote_env: &[(&str, &str)]) -> DockerExecConnection {
         DockerExecConnection {
             proxy_process: Mutex::new(None),
@@ -1061,6 +1160,7 @@ mod tests {
                     .iter()
                     .map(|(key, value)| (key.to_string(), value.to_string()))
                     .collect(),
+                wsl_distro: None,
             },
             remote_platform: None,
             os_version: None,

@@ -21,6 +21,7 @@ pub enum RemoteConnectionIdentity {
         container_id: String,
         name: String,
         remote_user: String,
+        wsl_distro: Option<String>,
     },
     #[cfg(any(test, feature = "test-support"))]
     Mock { id: u64 },
@@ -50,7 +51,14 @@ impl RemoteConnectionIdentity {
                 container_id,
                 name,
                 remote_user,
+                wsl_distro: None,
             } => format!("docker:{remote_user}@{name}:{container_id}"),
+            Self::Docker {
+                container_id,
+                name,
+                remote_user,
+                wsl_distro: Some(distro),
+            } => format!("docker:{remote_user}@{name}:{container_id}@wsl:{distro}"),
             #[cfg(any(test, feature = "test-support"))]
             Self::Mock { id } => format!("mock:{id}"),
         }
@@ -73,6 +81,7 @@ impl From<&RemoteConnectionOptions> for RemoteConnectionIdentity {
                 container_id: options.container_id.clone(),
                 name: options.name.clone(),
                 remote_user: options.remote_user.clone(),
+                wsl_distro: options.wsl_distro.clone(),
             },
             #[cfg(any(test, feature = "test-support"))]
             RemoteConnectionOptions::Mock(options) => Self::Mock { id: options.id },
@@ -173,6 +182,7 @@ mod tests {
             upload_binary_over_docker_exec: true,
             use_podman: true,
             remote_env: BTreeMap::from([("FOO".to_string(), "BAR".to_string())]),
+            wsl_distro: None,
         });
         let right = RemoteConnectionOptions::Docker(DockerConnectionOptions {
             name: "zed-dev".to_string(),
@@ -181,9 +191,37 @@ mod tests {
             upload_binary_over_docker_exec: false,
             use_podman: false,
             remote_env: BTreeMap::new(),
+            wsl_distro: None,
         });
 
         assert!(same_remote_connection_identity(Some(&left), Some(&right),));
+    }
+
+    #[test]
+    fn docker_identity_separates_wsl_distros() {
+        let host = DockerConnectionOptions {
+            name: "zed-dev".to_string(),
+            container_id: "container-123".to_string(),
+            remote_user: "anth".to_string(),
+            ..Default::default()
+        };
+        let wsl = DockerConnectionOptions {
+            wsl_distro: Some("archlinux".to_string()),
+            ..host.clone()
+        };
+
+        assert!(!same_remote_connection_identity(
+            Some(&RemoteConnectionOptions::Docker(host.clone())),
+            Some(&RemoteConnectionOptions::Docker(wsl.clone())),
+        ));
+        assert_eq!(
+            remote_connection_identity(&RemoteConnectionOptions::Docker(host)).persistence_key(),
+            "docker:anth@zed-dev:container-123"
+        );
+        assert_eq!(
+            remote_connection_identity(&RemoteConnectionOptions::Docker(wsl)).persistence_key(),
+            "docker:anth@zed-dev:container-123@wsl:archlinux"
+        );
     }
 
     #[test]

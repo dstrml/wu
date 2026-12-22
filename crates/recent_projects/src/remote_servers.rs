@@ -2363,14 +2363,32 @@ impl RemoteServerProjects {
         cx.notify();
     }
 
+    fn container_wsl_distro(&self, cx: &App) -> Option<String> {
+        let options = self
+            .workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.project().read(cx).remote_connection_options(cx)
+            })
+            .ok()
+            .flatten()?;
+        match options {
+            RemoteConnectionOptions::Wsl(options) => Some(options.distro_name),
+            RemoteConnectionOptions::Docker(options) => options.wsl_distro,
+            _ => None,
+        }
+    }
+
     fn init_attach_container_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let delegate = ContainerPickerDelegate::new(cx.weak_entity());
         let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx).embedded());
         let use_podman = dev_container::use_podman(cx);
+        let wsl_distro = self.container_wsl_distro(cx);
 
         self.dev_container_task = Some(cx.spawn_in(window, {
             let picker = picker.downgrade();
-            async move |this, cx| match list_running_containers(use_podman).await {
+            async move |this, cx| match list_running_containers(use_podman, wsl_distro.as_deref())
+                .await
+            {
                 Ok(containers) => {
                     picker
                         .update_in(cx, |picker, window, cx| {
@@ -2419,6 +2437,7 @@ impl RemoteServerProjects {
             return;
         };
         let use_podman = dev_container::use_podman(cx);
+        let wsl_distro = self.container_wsl_distro(cx);
         let replace_window = match (self.create_new_window, secondary_confirm) {
             (true, false) | (false, true) => None,
             (true, true) | (false, false) => window.window_handle().downcast::<MultiWorkspace>(),
@@ -2426,7 +2445,9 @@ impl RemoteServerProjects {
 
         self.dev_container_task = Some(cx.spawn_in(window, async move |this, cx| {
             let (connection, starting_directory) =
-                match attach_to_running_container(&container, use_podman).await {
+                match attach_to_running_container(&container, use_podman, wsl_distro.as_deref())
+                    .await
+                {
                     Ok(attached) => attached,
                     Err(error) => {
                         log::error!("Failed to attach to container: {error:?}");
