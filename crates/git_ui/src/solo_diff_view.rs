@@ -82,6 +82,7 @@ pub struct SoloDiffView {
     repository_id: RepositoryId,
     repo_path: RepoPath,
     base: SoloDiffBase,
+    requested_base: SoloDiffBase,
     buffer: Entity<Buffer>,
     diff: Entity<BufferDiff>,
     editor: Entity<SplittableEditor>,
@@ -229,6 +230,7 @@ impl SoloDiffView {
             repository_id,
             repo_path,
             base,
+            requested_base: base,
             buffer,
             diff,
             editor,
@@ -297,6 +299,7 @@ impl SoloDiffView {
     }
 
     fn set_base(&mut self, base: SoloDiffBase, cx: &mut Context<Self>) -> Task<Result<()>> {
+        self.requested_base = base;
         if self.base == base {
             return Task::ready(Ok(()));
         }
@@ -308,6 +311,9 @@ impl SoloDiffView {
         cx.spawn(async move |this, cx| {
             let diff = open_diff.await?;
             this.update(cx, |this, cx| {
+                if this.requested_base != base || this.base == base {
+                    return;
+                }
                 this.base = base;
                 this.diff = diff;
                 this.editor.update(cx, |editor, cx| {

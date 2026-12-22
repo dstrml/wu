@@ -343,12 +343,21 @@ pub struct RunningContainer {
     pub name: String,
     pub image: String,
     pub status: String,
+    pub wsl_distro: Option<String>,
 }
 
 pub async fn list_running_containers(
     use_podman: bool,
     wsl_distro: Option<&str>,
 ) -> Result<Vec<RunningContainer>, DevContainerError> {
+    // Docker Desktop leaves distros without WSL integration with no working CLI.
+    let wsl_distro = match wsl_distro {
+        Some(distro) => container_cli_output(use_podman, Some(distro), &["--version"])
+            .await
+            .is_ok()
+            .then_some(distro),
+        None => None,
+    };
     let output = container_cli_output(
         use_podman,
         wsl_distro,
@@ -360,14 +369,14 @@ pub async fn list_running_containers(
         ],
     )
     .await?;
-    Ok(parse_running_containers(&output))
+    Ok(parse_running_containers(&output, wsl_distro))
 }
 
 pub async fn attach_to_running_container(
     container: &RunningContainer,
     use_podman: bool,
-    wsl_distro: Option<&str>,
 ) -> Result<(DevContainerConnection, String), DevContainerError> {
+    let wsl_distro = container.wsl_distro.as_deref();
     let inspect = container_cli_output(
         use_podman,
         wsl_distro,
@@ -421,7 +430,7 @@ pub async fn attach_to_running_container(
         remote_user,
         extension_ids: Vec::new(),
         remote_env: Default::default(),
-        wsl_distro: wsl_distro.map(str::to_string),
+        wsl_distro: container.wsl_distro.clone(),
     };
     Ok((connection, starting_directory))
 }
@@ -465,7 +474,7 @@ async fn container_cli_output(
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn parse_running_containers(output: &str) -> Vec<RunningContainer> {
+fn parse_running_containers(output: &str, wsl_distro: Option<&str>) -> Vec<RunningContainer> {
     output
         .lines()
         .filter_map(|line| {
@@ -481,6 +490,7 @@ fn parse_running_containers(output: &str) -> Vec<RunningContainer> {
                 name: name.to_string(),
                 image: fields.next().unwrap_or_default().to_string(),
                 status: fields.next().unwrap_or_default().to_string(),
+                wsl_distro: wsl_distro.map(str::to_string),
             })
         })
         .collect()
@@ -679,19 +689,21 @@ mod tests {
     fn running_containers_are_read_from_ps_output() {
         let output = "abc123\tweb,web-alias\tnginx:latest\tUp 2 hours\n\n\tignored\ndef456\t\t\t\n";
         assert_eq!(
-            parse_running_containers(output),
+            parse_running_containers(output, Some("archlinux")),
             vec![
                 RunningContainer {
                     id: "abc123".to_string(),
                     name: "web".to_string(),
                     image: "nginx:latest".to_string(),
                     status: "Up 2 hours".to_string(),
+                    wsl_distro: Some("archlinux".to_string()),
                 },
                 RunningContainer {
                     id: "def456".to_string(),
                     name: "def456".to_string(),
                     image: String::new(),
                     status: String::new(),
+                    wsl_distro: Some("archlinux".to_string()),
                 },
             ]
         );

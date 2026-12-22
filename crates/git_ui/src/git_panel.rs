@@ -13225,6 +13225,34 @@ mod tests {
             assert_eq!(solo_diff.read(cx).hunk_rows(cx), [1..2]);
         });
 
+        panel.update_in(cx, |panel, window, cx| {
+            let entry = panel
+                .entries
+                .iter()
+                .find_map(|entry| entry.status_entry())
+                .unwrap()
+                .clone();
+            let repository = panel.active_repository.clone().unwrap();
+            for base in [SoloDiffBase::Head, SoloDiffBase::Index] {
+                SoloDiffView::open_or_focus(
+                    entry.clone(),
+                    base,
+                    repository.clone(),
+                    panel.workspace.clone(),
+                    window,
+                    cx,
+                )
+                .detach();
+            }
+        });
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            let solo_diff = workspace
+                .active_item_as::<SoloDiffView>(cx)
+                .expect("SoloDiffView should be active");
+            assert_eq!(solo_diff.read(cx).hunk_rows(cx), [1..2]);
+        });
+
         fs.set_index_for_repo(
             path!("/project/.git").as_ref(),
             &[("new.txt", "one\nTWO\nthree\n".into())],

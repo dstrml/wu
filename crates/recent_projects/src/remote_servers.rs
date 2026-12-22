@@ -2437,7 +2437,6 @@ impl RemoteServerProjects {
             return;
         };
         let use_podman = dev_container::use_podman(cx);
-        let wsl_distro = self.container_wsl_distro(cx);
         let replace_window = match (self.create_new_window, secondary_confirm) {
             (true, false) | (false, true) => None,
             (true, true) | (false, false) => window.window_handle().downcast::<MultiWorkspace>(),
@@ -2445,9 +2444,7 @@ impl RemoteServerProjects {
 
         self.dev_container_task = Some(cx.spawn_in(window, async move |this, cx| {
             let (connection, starting_directory) =
-                match attach_to_running_container(&container, use_podman, wsl_distro.as_deref())
-                    .await
-                {
+                match attach_to_running_container(&container, use_podman).await {
                     Ok(attached) => attached,
                     Err(error) => {
                         log::error!("Failed to attach to container: {error:?}");
