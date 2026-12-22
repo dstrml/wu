@@ -199,6 +199,7 @@ pub(super) fn with_discovered_models(
     let mut default = None;
     let mut valid = false;
     let mut sizes: Vec<(String, Vec<String>)> = Vec::new();
+    let mut unnamed: Vec<String> = Vec::new();
     for entry in entries {
         let text = |key: &str| {
             entry
@@ -217,7 +218,8 @@ pub(super) fn with_discovered_models(
             continue;
         }
         valid = true;
-        if text("value") == Some("default") {
+        let is_default = text("value") == Some("default");
+        if is_default {
             default = Some(id.to_owned());
         }
         if let Some(size) = size {
@@ -227,7 +229,12 @@ pub(super) fn with_discovered_models(
                 None => sizes.push((id.to_owned(), vec![size])),
             }
         }
-        if ordered.iter().any(|model| model.id == id) {
+        if let Some(model) = ordered.iter_mut().find(|model| model.id == id) {
+            if !is_default && let Some(index) = unnamed.iter().position(|name| name == id) {
+                unnamed.remove(index);
+                model.label = text("displayName").unwrap_or(id).into();
+                model.description = text("description").map(str::to_owned);
+            }
             continue;
         }
         if let Some(index) = models.iter().position(|model| model.id == id) {
@@ -257,10 +264,23 @@ pub(super) fn with_discovered_models(
         if ladder.contains(&ReasoningLevel::XHigh) {
             ladder.extend([ReasoningLevel::Ultracode, ReasoningLevel::Ultrathink]);
         }
+        // The default entry is named "Default (recommended)", not after its model.
+        let (label, description) = if is_default {
+            let label = label_from_id(id).unwrap_or_else(|| {
+                unnamed.push(id.to_owned());
+                id.to_owned()
+            });
+            (label, None)
+        } else {
+            (
+                text("displayName").unwrap_or(id).to_owned(),
+                text("description").map(str::to_owned),
+            )
+        };
         ordered.push(Model {
             id: id.into(),
-            label: text("displayName").unwrap_or(id).into(),
-            description: text("description").map(str::to_owned),
+            label,
+            description,
             reasoning_levels: ladder,
             options: vec![],
         });
@@ -287,6 +307,33 @@ pub(super) fn with_discovered_models(
         models.insert(0, model);
     }
     Ok(models)
+}
+
+fn label_from_id(id: &str) -> Option<String> {
+    let mut parts = id.strip_prefix("claude-")?.split('-');
+    let family = parts.next()?;
+    let mut chars = family.chars();
+    let first = chars.next().filter(char::is_ascii_alphabetic)?;
+    if !chars.as_str().chars().all(|c| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let version = parts
+        .take_while(|part| part.len() < 8)
+        .map(|part| part.parse::<u32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    if version.is_empty() {
+        return None;
+    }
+    let version = version
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(".");
+    Some(format!(
+        "{}{} {version}",
+        first.to_ascii_uppercase(),
+        chars.as_str()
+    ))
 }
 
 pub(crate) const CONTEXT_WINDOW_OPTION: &str = "contextWindow";
@@ -465,6 +512,59 @@ mod tests {
             Some("max")
         );
         assert_eq!(to_effort(Some(ReasoningLevel::XHigh), None), Some("max"));
+    }
+
+    #[test]
+    fn default_model_is_named_after_its_id() {
+        let response = serde_json::json!({"response": {"models": [
+            {"value": "default", "resolvedModel": "claude-opus-5-6[1m]", "displayName": "Default (recommended)", "description": "Opus 5.6 with 1M context"},
+            {"value": "opus[1m]", "resolvedModel": "claude-opus-5-6[1m]", "displayName": "Opus", "description": "Most capable"},
+            {"value": "claude-sonnet-5-6", "displayName": "Sonnet 5.6"},
+        ]}});
+        let models = with_discovered_models(Vec::new(), &response).unwrap();
+        let labels: Vec<(&str, &str)> = models
+            .iter()
+            .map(|model| (model.id.as_str(), model.label.as_str()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                ("claude-opus-5-6", "Opus 5.6"),
+                ("claude-sonnet-5-6", "Sonnet 5.6")
+            ]
+        );
+        assert_eq!(models[0].description, None);
+    }
+
+    #[test]
+    fn unparsable_default_model_takes_the_name_of_its_other_entry() {
+        let response = serde_json::json!({"response": {"models": [
+            {"value": "default", "resolvedModel": "gateway/model", "displayName": "Default (recommended)"},
+            {"value": "gateway/model", "displayName": "Gateway Model", "description": "Gateway"},
+        ]}});
+        let models = with_discovered_models(Vec::new(), &response).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].label, "Gateway Model");
+        assert_eq!(models[0].description.as_deref(), Some("Gateway"));
+    }
+
+    #[test]
+    fn labels_come_from_claude_model_ids() {
+        assert_eq!(
+            label_from_id("claude-opus-5-6").as_deref(),
+            Some("Opus 5.6")
+        );
+        assert_eq!(
+            label_from_id("claude-sonnet-5").as_deref(),
+            Some("Sonnet 5")
+        );
+        assert_eq!(
+            label_from_id("claude-haiku-4-5-20251001").as_deref(),
+            Some("Haiku 4.5")
+        );
+        assert_eq!(label_from_id("claude-opus-5-6-preview"), None);
+        assert_eq!(label_from_id("claude-opus"), None);
+        assert_eq!(label_from_id("gateway/model"), None);
     }
 
     #[test]
