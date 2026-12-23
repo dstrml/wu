@@ -10,7 +10,8 @@ use editor::{
 };
 use gpui::{
     Action, AnyElement, App, ClipboardEntry, DismissEvent, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    FocusHandle, Focusable, Font, KeyContext, KeyDownEvent, Keystroke, KeystrokeEvent,
+    MouseButton, MouseDownEvent,
     Pixels, Point as GpuiPoint, Render, ScrollWheelEvent, Styled, Subscription, Task, TaskExt,
     WeakEntity, actions, anchored, deferred, div,
 };
@@ -270,11 +271,13 @@ impl TerminalView {
             )
         });
 
+        let intercept_keystroke = cx.listener(Self::intercept_keystroke);
         let subscriptions = vec![
             focus_in,
             focus_out,
             cx.observe(&blink_manager, |_, _, cx| cx.notify()),
             cx.observe_global::<SettingsStore>(Self::settings_changed),
+            cx.intercept_keystrokes(intercept_keystroke),
         ];
 
         Self {
@@ -1281,6 +1284,45 @@ impl TerminalView {
         }
 
         if self.process_keystroke(&event.keystroke, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn intercept_keystroke(
+        &mut self,
+        event: &KeystrokeEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.focus_handle.is_focused(window)
+            || !TerminalSettings::get_global(cx).send_keybindings_to_shell
+            || self.context_menu.is_some()
+        {
+            return;
+        }
+
+        let (vi_mode_enabled, has_selection) = {
+            let terminal = self.terminal.read(cx);
+            (
+                terminal.vi_mode_enabled(),
+                terminal.last_content.selection.is_some(),
+            )
+        };
+        if vi_mode_enabled {
+            return;
+        }
+
+        if !should_send_keystroke_to_shell(
+            &event.keystroke,
+            has_selection,
+            cfg!(target_os = "macos"),
+        ) {
+            return;
+        }
+
+        if self.process_keystroke(&event.keystroke, cx) {
+            self.clear_bell(cx);
+            self.pause_cursor_blinking(window, cx);
             cx.stop_propagation();
         }
     }
@@ -3325,5 +3367,77 @@ mod tests {
                 text
             );
         });
+    }
+
+    #[test]
+    fn test_should_send_keystroke_to_shell() {
+        for key in [
+            "ctrl-s",
+            "ctrl-t",
+            "ctrl-k",
+            "ctrl-p",
+            "ctrl-n",
+            "ctrl-j",
+            "ctrl-g",
+            "ctrl-[",
+            "ctrl-space",
+        ] {
+            let keystroke = Keystroke::parse(key).unwrap();
+            assert!(
+                super::should_send_keystroke_to_shell(&keystroke, false, false),
+                "expected {key} to be forwarded to shell"
+            );
+        }
+
+        let ctrl_c = Keystroke::parse("ctrl-c").unwrap();
+        assert!(super::should_send_keystroke_to_shell(&ctrl_c, false, false));
+        assert!(!super::should_send_keystroke_to_shell(&ctrl_c, true, false));
+
+        let ctrl_v = Keystroke::parse("ctrl-v").unwrap();
+        assert!(!super::should_send_keystroke_to_shell(&ctrl_v, false, false));
+        assert!(super::should_send_keystroke_to_shell(&ctrl_v, false, true));
+
+        for key in [
+            "ctrl-shift-c",
+            "ctrl-shift-v",
+            "ctrl-shift-p",
+            "ctrl-shift-f",
+            "ctrl-`",
+            "ctrl-tab",
+            "ctrl-=",
+            "ctrl--",
+            "ctrl-0",
+            "alt-f4",
+            "cmd-s",
+        ] {
+            let keystroke = Keystroke::parse(key).unwrap();
+            assert!(
+                !super::should_send_keystroke_to_shell(&keystroke, false, false),
+                "expected {key} to remain a workspace/terminal keybinding"
+            );
+        }
+    }
+}
+
+fn should_send_keystroke_to_shell(
+    keystroke: &Keystroke,
+    has_selection: bool,
+    is_macos: bool,
+) -> bool {
+    if !keystroke.modifiers.control
+        || keystroke.modifiers.alt
+        || keystroke.modifiers.platform
+        || keystroke.modifiers.shift
+        || keystroke.modifiers.function
+    {
+        return false;
+    }
+
+    match keystroke.key.as_str() {
+        "c" => !has_selection,
+        "v" => is_macos,
+        key if key.len() == 1 && key.as_bytes()[0].is_ascii_lowercase() => true,
+        "[" | "]" | "\\" | "^" | "_" | "@" | "space" | "backspace" | "enter" => true,
+        _ => false,
     }
 }
