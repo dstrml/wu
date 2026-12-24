@@ -4,6 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Fix input method resetting on window switch on X11.
+
 ## 1.8.1 - 2026-12-22
 
 - Fix editor gutter diffs for git-crypt files in trusted worktrees.

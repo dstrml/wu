@@ -1,7 +1,8 @@
-use std::default::Default;
+use std::{collections::VecDeque, default::Default};
 
+use collections::HashMap;
 use x11rb::protocol::{Event, xproto};
-use xim::{AHashMap, AttributeName, Client, ClientError, ClientHandler, InputStyle};
+use xim::{AHashMap, Attribute, AttributeName, Client, ClientError, ClientHandler, InputStyle};
 
 pub enum XimCallbackEvent {
     XimXEvent(x11rb::protocol::Event),
@@ -11,21 +12,50 @@ pub enum XimCallbackEvent {
 
 pub struct XimHandler {
     pub im_id: u16,
-    pub ic_id: u16,
     pub connected: bool,
     pub window: xproto::Window,
     pub last_callback_event: Option<XimCallbackEvent>,
+    contexts: HashMap<xproto::Window, u16>,
+    requested_contexts: VecDeque<xproto::Window>,
 }
 
 impl XimHandler {
     pub fn new() -> Self {
         Self {
             im_id: Default::default(),
-            ic_id: Default::default(),
             connected: false,
             window: Default::default(),
             last_callback_event: None,
+            contexts: HashMap::default(),
+            requested_contexts: VecDeque::new(),
         }
+    }
+
+    pub fn context_id(&self) -> Option<u16> {
+        self.contexts.get(&self.window).copied()
+    }
+
+    pub fn remove_context(&mut self, window: xproto::Window) -> Option<u16> {
+        self.contexts.remove(&window)
+    }
+
+    pub fn request_context(
+        &mut self,
+        client: &mut impl Client,
+        ic_attributes: Vec<Attribute>,
+    ) -> Result<(), ClientError> {
+        if self.requested_contexts.contains(&self.window) {
+            return Ok(());
+        }
+        client.create_ic(self.im_id, ic_attributes)?;
+        self.requested_contexts.push_back(self.window);
+        Ok(())
+    }
+
+    fn window_for_context(&self, input_context_id: u16) -> Option<xproto::Window> {
+        self.contexts
+            .iter()
+            .find_map(|(window, context_id)| (*context_id == input_context_id).then_some(*window))
     }
 }
 
@@ -43,7 +73,7 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler 
     fn handle_get_im_values(
         &mut self,
         client: &mut C,
-        input_method_id: u16,
+        _input_method_id: u16,
         _attributes: AHashMap<AttributeName, Vec<u8>>,
     ) -> Result<(), ClientError> {
         let ic_attributes = client
@@ -52,7 +82,7 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler 
             .push(AttributeName::ClientWindow, self.window)
             .push(AttributeName::FocusWindow, self.window)
             .build();
-        client.create_ic(input_method_id, ic_attributes)
+        self.request_context(client, ic_attributes)
     }
 
     fn handle_create_ic(
@@ -62,7 +92,10 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler 
         input_context_id: u16,
     ) -> Result<(), ClientError> {
         self.connected = true;
-        self.ic_id = input_context_id;
+        // The server answers requests in order, and its reply does not name the window.
+        if let Some(window) = self.requested_contexts.pop_front() {
+            self.contexts.insert(window, input_context_id);
+        }
         Ok(())
     }
 
@@ -70,13 +103,13 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler 
         &mut self,
         _client: &mut C,
         _input_method_id: u16,
-        _input_context_id: u16,
+        input_context_id: u16,
         text: &str,
     ) -> Result<(), ClientError> {
-        self.last_callback_event = Some(XimCallbackEvent::XimCommitEvent(
-            self.window,
-            String::from(text),
-        ));
+        if let Some(window) = self.window_for_context(input_context_id) {
+            self.last_callback_event =
+                Some(XimCallbackEvent::XimCommitEvent(window, String::from(text)));
+        }
         Ok(())
     }
 
@@ -109,7 +142,7 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler 
         &mut self,
         _client: &mut C,
         _input_method_id: u16,
-        _input_context_id: u16,
+        input_context_id: u16,
         _caret: i32,
         _chg_first: i32,
         _chg_len: i32,
@@ -117,6 +150,9 @@ impl<C: Client<XEvent = xproto::KeyPressEvent>> ClientHandler<C> for XimHandler 
         preedit_string: &str,
         _feedbacks: Vec<xim::Feedback>,
     ) -> Result<(), ClientError> {
+        if self.context_id() != Some(input_context_id) {
+            return Ok(());
+        }
         // XIMReverse: 1, XIMPrimary: 8, XIMTertiary: 32: selected text
         // XIMUnderline: 2, XIMSecondary: 16: underlined text
         // XIMHighlight: 4: normal text

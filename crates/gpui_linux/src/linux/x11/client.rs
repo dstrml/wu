@@ -269,6 +269,13 @@ impl X11ClientStatePtr {
         state
             .touches
             .forget_window(|window| window.x_window == x_window);
+        let state = &mut *state;
+        if let Some(ximc) = state.ximc.as_mut()
+            && let Some(xim_handler) = state.xim_handler.as_mut()
+            && let Some(context_id) = xim_handler.remove_context(x_window)
+        {
+            ximc.destroy_ic(xim_handler.im_id, context_id).log_err();
+        }
     }
 
     pub fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -287,6 +294,10 @@ impl X11ClientStatePtr {
         let Some(xim_handler) = state.xim_handler.take() else {
             log::error!("bug: xim handler not set");
             state.ximc = Some(ximc);
+            return;
+        };
+        let Some(context_id) = xim_handler.context_id() else {
+            state.restore_xim(ximc, xim_handler);
             return;
         };
         let scaled_bounds = bounds.scale(state.scale_factor);
@@ -309,7 +320,7 @@ impl X11ClientStatePtr {
             })
             .build();
         let _ = ximc
-            .set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
+            .set_ic_values(xim_handler.im_id, context_id, ic_attributes)
             .log_err();
         state.ximc = Some(ximc);
         state.xim_handler = Some(xim_handler);
@@ -714,11 +725,13 @@ impl X11Client {
                     continue;
                 };
                 let xim_connected = xim_handler.connected;
+                let had_context = xim_handler.context_id().is_some();
                 drop(state);
 
                 let xim_filtered = ximc.filter_event(&event, &mut xim_handler);
                 let xim_callback_event = xim_handler.last_callback_event.take();
                 let xim_just_connected = !xim_connected && xim_handler.connected;
+                let context_created = !had_context && xim_handler.context_id().is_some();
 
                 let mut state = self.0.borrow_mut();
                 state.restore_xim(ximc, xim_handler);
@@ -732,7 +745,7 @@ impl X11Client {
                     self.handle_xim_callback_event(event);
                 }
 
-                if xim_just_connected && has_focused_window {
+                if (xim_just_connected || context_created) && has_focused_window {
                     self.enable_ime();
                 }
 
@@ -820,7 +833,7 @@ impl X11Client {
             return;
         }
 
-        let Some((mut ximc, xim_handler)) = state.take_xim() else {
+        let Some((mut ximc, mut xim_handler)) = state.take_xim() else {
             return;
         };
         let mut ic_attributes = ximc
@@ -852,10 +865,29 @@ impl X11Client {
                     });
             }
         }
-        ximc.create_ic(xim_handler.im_id, ic_attributes.build())
-            .ok();
+        let ic_attributes = ic_attributes.build();
+        if let Some(context_id) = xim_handler.context_id() {
+            ximc.set_focus(xim_handler.im_id, context_id).log_err();
+            ximc.set_ic_values(xim_handler.im_id, context_id, ic_attributes)
+                .log_err();
+        } else {
+            xim_handler
+                .request_context(&mut ximc, ic_attributes)
+                .log_err();
+        }
         let mut state = self.0.borrow_mut();
         state.restore_xim(ximc, xim_handler);
+    }
+
+    fn disable_ime(&self) {
+        let mut state = self.0.borrow_mut();
+        let state = &mut *state;
+        if let Some(ximc) = state.ximc.as_mut()
+            && let Some(xim_handler) = state.xim_handler.as_ref()
+            && let Some(context_id) = xim_handler.context_id()
+        {
+            ximc.unset_focus(xim_handler.im_id, context_id).log_err();
+        }
     }
 
     pub fn reset_ime(&self) {
@@ -863,7 +895,9 @@ impl X11Client {
         state.composing = false;
         if let Some(mut ximc) = state.ximc.take() {
             if let Some(xim_handler) = state.xim_handler.as_ref() {
-                ximc.reset_ic(xim_handler.im_id, xim_handler.ic_id).ok();
+                if let Some(context_id) = xim_handler.context_id() {
+                    ximc.reset_ic(xim_handler.im_id, context_id).ok();
+                }
             } else {
                 log::error!("bug: xim handler not set in reset_ime");
             }
@@ -1084,6 +1118,7 @@ impl X11Client {
                 state.restore_cursor_after_hide();
                 drop(state);
                 self.reset_ime();
+                self.disable_ime();
                 window.handle_ime_delete();
             }
             Event::XkbNewKeyboardNotify(_) | Event::XkbMapNotify(_) => {
@@ -1581,21 +1616,28 @@ impl X11Client {
 
     fn xim_handle_event(&self, event: Event) -> Option<()> {
         match event {
-            Event::KeyPress(event) | Event::KeyRelease(event) => {
+            Event::KeyPress(key_event) | Event::KeyRelease(key_event) => {
                 let mut state = self.0.borrow_mut();
+                let xim_handler = state.xim_handler.as_mut()?;
+                xim_handler.window = key_event.event;
+                let Some(context_id) = xim_handler.context_id() else {
+                    drop(state);
+                    self.enable_ime();
+                    self.handle_event(event);
+                    return Some(());
+                };
                 state.pre_key_char_down = Some(keystroke_from_xkb(
                     &state.xkb,
                     state.modifiers,
-                    event.detail.into(),
+                    key_event.detail.into(),
                 ));
-                let (mut ximc, mut xim_handler) = state.take_xim()?;
+                let (mut ximc, xim_handler) = state.take_xim()?;
                 drop(state);
-                xim_handler.window = event.event;
                 ximc.forward_event(
                     xim_handler.im_id,
-                    xim_handler.ic_id,
+                    context_id,
                     xim::ForwardEventFlag::empty(),
-                    &event,
+                    &key_event,
                 )
                 .context("X11: Failed to forward XIM event")
                 .log_err();
@@ -1634,7 +1676,9 @@ impl X11Client {
         drop(state);
         window.handle_ime_preedit(text);
 
-        if let Some(scaled_area) = window.get_ime_area() {
+        if let Some(context_id) = xim_handler.context_id()
+            && let Some(scaled_area) = window.get_ime_area()
+        {
             let ic_attributes = ximc
                 .build_ic_attributes()
                 .push(
@@ -1653,7 +1697,7 @@ impl X11Client {
                     );
                 })
                 .build();
-            ximc.set_ic_values(xim_handler.im_id, xim_handler.ic_id, ic_attributes)
+            ximc.set_ic_values(xim_handler.im_id, context_id, ic_attributes)
                 .ok();
         }
         let mut state = self.0.borrow_mut();
