@@ -384,7 +384,7 @@ fn general_page(cx: &App) -> SettingsPage {
         ]
     }
 
-    fn extensions_section() -> [SettingsPageItem; 2] {
+    fn extensions_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader(n!("Extensions")),
             SettingsPageItem::SettingItem(SettingItem {
@@ -397,6 +397,21 @@ fn general_page(cx: &App) -> SettingsPage {
                     pick: |settings_content| settings_content.extension.suggest_extensions.as_ref(),
                     write: |settings_content, value, _| {
                         settings_content.extension.suggest_extensions = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: n!("Auto Update Extensions"),
+                description: n!("Whether to update extensions when you open the Extensions page."),
+                field: Box::new(SettingField {
+                    json_path: Some("extension_auto_update"),
+                    pick: |settings_content| {
+                        settings_content.extension.extension_auto_update.as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content.extension.extension_auto_update = value;
                     },
                 }),
                 metadata: None,

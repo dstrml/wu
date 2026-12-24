@@ -1367,6 +1367,71 @@ fn init_test(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_extension_auto_update_setting(cx: &mut TestAppContext) {
+    init_test(cx);
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let http_client = FakeHttpClient::create({
+        let requests = requests.clone();
+        move |request| {
+            requests.lock().push(request.uri().to_string());
+            async move { Ok(Response::new(r#"{"data":[]}"#.into())) }
+        }
+    });
+    let store = cx.new(|cx| {
+        ExtensionStore::new(
+            PathBuf::from("/extensions"),
+            None,
+            Arc::new(ExtensionHostProxy::new()),
+            FakeFs::new(cx.background_executor().clone()),
+            http_client.clone(),
+            http_client,
+            NodeRuntime::unavailable(),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    store.update(cx, |store, _| {
+        for id in ["ext-a", "ext-b"] {
+            store.extension_index.extensions.insert(
+                Arc::from(id),
+                remote_sync_entry(id, "[language_servers.foo]\nlanguage = \"Foo\""),
+            );
+        }
+    });
+
+    let mut requested_ids = |auto_update: bool, overrides: &[(&str, bool)]| {
+        cx.update_global::<SettingsStore, _>(|settings, cx| {
+            settings.update_user_settings(cx, |content| {
+                content.extension.extension_auto_update = Some(auto_update);
+                content.extension.auto_update_extensions = overrides
+                    .iter()
+                    .map(|(id, enabled)| (Arc::from(*id), *enabled))
+                    .collect();
+            });
+        });
+        requests.lock().clear();
+        store.update(cx, |store, cx| store.check_for_updates(cx));
+        cx.run_until_parked();
+        requests
+            .lock()
+            .iter()
+            .map(|url| {
+                let url = url::Url::parse(url).expect("valid request URL");
+                url.query_pairs()
+                    .find_map(|(key, value)| (key == "ids").then(|| value.into_owned()))
+                    .expect("request should list extension ids")
+            })
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(requested_ids(true, &[]), ["ext-a,ext-b"]);
+    assert_eq!(requested_ids(true, &[("ext-a", false)]), ["ext-b"]);
+    assert_eq!(requested_ids(false, &[("ext-a", true)]), ["ext-a"]);
+    assert!(requested_ids(false, &[]).is_empty());
+}
+
+#[gpui::test]
 async fn test_register_remote_client_syncs_only_the_new_client(
     cx: &mut TestAppContext,
     server_cx: &mut TestAppContext,

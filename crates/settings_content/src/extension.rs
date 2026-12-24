@@ -16,11 +16,16 @@ pub struct ExtensionSettingsContent {
     /// Default: { "html": true }
     #[serde(default)]
     pub auto_install_extensions: HashMap<Arc<str>, bool>,
+    /// Whether to update extensions when you open the Extensions page.
+    /// When off, you can still update each extension from that page.
+    ///
+    /// Default: true
+    pub extension_auto_update: Option<bool>,
     /// Which installed extensions may be updated to a newer version.
     ///
     /// Updates are only checked for when you open the Extensions page,
     /// never in the background. Set an extension's id to `false` to keep
-    /// its current version.
+    /// its current version. This overrides `extension_auto_update`.
     #[serde(default)]
     pub auto_update_extensions: HashMap<Arc<str>, bool>,
     /// Whether to suggest installing extensions based on the files you open.
