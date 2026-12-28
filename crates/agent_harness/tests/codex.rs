@@ -333,6 +333,58 @@ async fn steering_uses_turn_steer_with_expected_turn_id() {
 }
 
 #[tokio::test]
+async fn questions_asked_while_working_are_answered_by_message() {
+    let (controls, steer, _token) = controls("unused");
+    let mut stream = harness()
+        .run(request("scenario:optional-question"), controls)
+        .await
+        .expect("run starts");
+    let questions = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = stream.next().await {
+            if let AgentEvent::QuestionsAsked { questions } = event.expect("stream event") {
+                return questions;
+            }
+        }
+        panic!("the run ended without a question");
+    })
+    .await
+    .expect("question arrives in time");
+    assert_eq!(questions.len(), 2);
+    assert_eq!(
+        questions[0].id,
+        r#"["request_user_input_async","call-1",0]"#
+    );
+    assert_eq!(questions[0].question, "Who can use $deploy?");
+    assert_eq!(questions[0].options, ["Admins only", "Everyone"]);
+    assert_eq!(questions[1].question, "Anything else?");
+    assert!(questions[1].options.is_empty());
+
+    let answers = [UserInputAnswer {
+        question_id: questions[0].id.clone(),
+        labels: vec!["Admins only".into()],
+    }];
+    let reply = agent_harness::codex::question_reply(&questions, &answers).expect("a reply");
+    assert!(!reply.contains("$deploy"));
+    assert_eq!(
+        agent_harness::codex::readable_prompt(&reply).as_deref(),
+        Some("> Who can use $deploy?\n\nAdmins only")
+    );
+    assert_eq!(agent_harness::codex::question_reply(&questions, &[]), None);
+
+    steer.send(message(&reply)).await.expect("steer queued");
+    drop(steer);
+    let events = tokio::time::timeout(
+        Duration::from_secs(10),
+        stream
+            .map(|event| event.expect("stream event"))
+            .collect::<Vec<_>>(),
+    )
+    .await
+    .expect("run finished in time");
+    assert!(completed_with(&events, "answer accepted"), "{events:?}");
+}
+
+#[tokio::test]
 async fn rejected_steer_falls_back_to_a_follow_up_turn() {
     let (controls, steer, _token) = controls("Yes");
     steer

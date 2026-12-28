@@ -445,7 +445,7 @@ pub(crate) fn map_item(phase: Phase, item: &Value) -> Vec<AgentEvent> {
 pub(crate) fn user_message_text(item: &Value) -> Option<String> {
     let text = str_field(item, &["text"]);
     if !text.trim().is_empty() {
-        return Some(text);
+        return Some(super::readable_prompt(&text).unwrap_or(text));
     }
     let joined: String = item
         .get("content")
@@ -456,7 +456,7 @@ pub(crate) fn user_message_text(item: &Value) -> Option<String> {
         .filter_map(|b| b.get("text").and_then(Value::as_str))
         .collect::<Vec<_>>()
         .join("\n\n");
-    (!joined.trim().is_empty()).then_some(joined)
+    (!joined.trim().is_empty()).then(|| super::readable_prompt(&joined).unwrap_or(joined))
 }
 
 const TITLE_LIMIT: usize = 120;

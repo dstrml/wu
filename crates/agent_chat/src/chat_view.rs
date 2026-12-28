@@ -920,7 +920,17 @@ impl ChatView {
     }
 
     fn stop(&mut self, _: &Stop, _: &mut Window, cx: &mut Context<Self>) {
-        self.session.update(cx, |session, cx| session.stop(cx));
+        self.session.update(cx, |session, cx| {
+            let optional_question = session
+                .pending_questions()
+                .first()
+                .filter(|pending| !pending.agent_is_waiting())
+                .map(|pending| pending.id().to_string());
+            match optional_question {
+                Some(id) => session.dismiss_question(&id, cx),
+                None => session.stop(cx),
+            }
+        });
     }
 
     // A tail-following list reports its anchor past the end, so clamp to the real maximum.

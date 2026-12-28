@@ -317,6 +317,20 @@ case "$turnline" in
   fi
   ;;
 
+*scenario:optional-question*)
+  emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
+  emit '{"method":"turn/started","params":{"turn":{"id":"t-1"}}}'
+  emit '{"method":"item/completed","params":{"item":{"type":"agentMessage","id":"call-1","text":"Who can use $deploy?\n- Admins only\n- Everyone\n\nAnything else?","phase":"final_answer","delivery":"async","questions":[{"title":"Who can use $deploy?","options":["Admins only","Everyone"]},{"title":"Anything else?","options":null}]}}}'
+  read -r steerline || exit 1
+  sid=$(rid "$steerline")
+  for want in '"method":"turn/steer"' '<send_user_message_question_reply>' 'Admins only'; do
+    has "$steerline" "$want" || { fail_turn "$sid" "answer missing"; exit 0; }
+  done
+  emit "{\"id\":$sid,\"result\":{}}"
+  emit '{"method":"item/agentMessage/delta","params":{"delta":"answer accepted"}}'
+  emit '{"method":"turn/completed","params":{"turn":{"id":"t-1","status":"completed"}}}'
+  ;;
+
 *scenario:steer*)
   emit "{\"id\":$tid,\"result\":{\"turn\":{\"id\":\"t-1\"}}}"
   emit '{"method":"turn/started","params":{"turn":{"id":"t-1"}}}'

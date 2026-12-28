@@ -504,6 +504,10 @@ pub enum AgentEvent {
     InputResolved {
         request_id: String,
     },
+    /// The agent keeps working, and the answers go back to it as an ordinary message.
+    QuestionsAsked {
+        questions: Vec<UserInputQuestion>,
+    },
     #[serde(rename_all = "camelCase")]
     Steered {
         assistant_message_id: Option<String>,

@@ -1588,6 +1588,12 @@ async fn run_session(session: Session) {
                                 {
                                     break 'main;
                                 }
+                                let questions = message_questions(item);
+                                if !questions.is_empty()
+                                    && !send(&event_tx, AgentEvent::QuestionsAsked { questions }).await
+                                {
+                                    break 'main;
+                                }
                             }
                         } else {
                             for ev in children.parent_item(phase, item) {
@@ -2023,6 +2029,92 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
             (wire_id, question)
         })
         .collect()
+}
+
+fn message_questions(item: &Value) -> Vec<UserInputQuestion> {
+    let message_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
+    item.get("questions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(index, question)| {
+            Some(UserInputQuestion {
+                // Codex's own apps match an answer to its question by this exact id.
+                id: json!(["request_user_input_async", message_id, index]).to_string(),
+                header: t!("Codex question").to_string(),
+                question: question.get("title")?.as_str()?.to_owned(),
+                options: question
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|option| option.as_str().map(str::to_owned))
+                    .collect(),
+                multi_select: false,
+                prefill: None,
+                multiline: false,
+                accepts_typed_answer: true,
+            })
+        })
+        .collect()
+}
+
+const QUESTION_REPLY_START: &str = "<send_user_message_question_reply>";
+const QUESTION_REPLY_END: &str = "</send_user_message_question_reply>";
+
+pub fn question_reply(
+    questions: &[UserInputQuestion],
+    answers: &[UserInputAnswer],
+) -> Option<String> {
+    // Codex scans the raw text for $skills and @mentions, which only the user's words may trigger.
+    let inert = |text: &str| {
+        json!(text)
+            .to_string()
+            .replace('$', r"\u0024")
+            .replace('@', r"\u0040")
+    };
+    let replies: Vec<String> = questions
+        .iter()
+        .filter_map(|question| {
+            let answer = answers
+                .iter()
+                .find(|answer| answer.question_id == question.id)?
+                .labels
+                .join(", ");
+            (!answer.is_empty()).then(|| {
+                format!(
+                    r#"{{"answer":{},"question":{},"questionItemId":{}}}"#,
+                    json!(answer),
+                    inert(&question.question),
+                    inert(&question.id)
+                )
+            })
+        })
+        .collect();
+    (!replies.is_empty()).then(|| {
+        format!(
+            "{QUESTION_REPLY_START}\n[{}]\n{QUESTION_REPLY_END}",
+            replies.join(",")
+        )
+    })
+}
+
+pub fn readable_prompt(text: &str) -> Option<String> {
+    let replies = text
+        .trim()
+        .strip_prefix(QUESTION_REPLY_START)?
+        .strip_suffix(QUESTION_REPLY_END)?;
+    let replies: Vec<Value> = serde_json::from_str(replies).ok()?;
+    let quoted: Vec<String> = replies
+        .iter()
+        .map(|reply| {
+            let question = reply.get("question")?.as_str()?.replace('\n', "\n> ");
+            let answer = reply.get("answer")?.as_str()?;
+            Some(format!("> {question}\n\n{answer}"))
+        })
+        .collect::<Option<_>>()?;
+    (!quoted.is_empty()).then(|| quoted.join("\n\n"))
 }
 
 /// Forms and links are declined because the chat can't show them.
