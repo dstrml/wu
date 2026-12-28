@@ -507,6 +507,7 @@ mod tests {
     use remote_server::{HeadlessAppState, HeadlessProject};
     use rpc::proto;
     use serde_json::json;
+    use std::{cell::Cell, rc::Rc};
     use util::path;
     use workspace::find_existing_workspace;
 
@@ -589,6 +590,95 @@ mod tests {
                 });
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_open_folder_row_browses_current_remote(
+        cx: &mut TestAppContext,
+        server_cx: &mut TestAppContext,
+    ) {
+        let app_state = init_test(cx);
+        let executor = cx.executor();
+
+        cx.update(|cx| {
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+        });
+        server_cx.update(|cx| {
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+        });
+
+        let (opts, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
+        let remote_fs = FakeFs::new(server_cx.executor());
+        remote_fs
+            .insert_tree(path!("/"), json!({ "project": {} }))
+            .await;
+
+        server_cx.update(HeadlessProject::init);
+        let languages = Arc::new(language::LanguageRegistry::new(server_cx.executor()));
+        let _headless = server_cx.new(|cx| {
+            HeadlessProject::new(
+                HeadlessAppState {
+                    session: server_session,
+                    fs: remote_fs.clone(),
+                    http_client: Arc::new(BlockedHttpClient),
+                    node_runtime: NodeRuntime::unavailable(),
+                    languages,
+                    extension_host_proxy: Arc::new(ExtensionHostProxy::new()),
+                    startup_time: std::time::Instant::now(),
+                },
+                false,
+                cx,
+            )
+        });
+        drop(connect_guard);
+
+        let mut async_cx = cx.to_async();
+        open_remote_project(
+            opts,
+            vec![PathBuf::from(path!("/project"))],
+            app_state,
+            workspace::OpenOptions::default(),
+            &mut async_cx,
+        )
+        .await
+        .expect("opening the remote project should succeed");
+        executor.run_until_parked();
+
+        let window = cx.update(|cx| cx.windows()[0].downcast::<MultiWorkspace>().unwrap());
+        let window_cx = &mut gpui::VisualTestContext::from_window(*window, cx);
+        assert!(window_cx.update(|window, cx| {
+            window.is_action_available(&wu_actions::OpenFolderInRemote::default(), cx)
+        }));
+
+        let workspace = window
+            .read_with(window_cx, |multi_workspace, _| {
+                multi_workspace.workspace().clone()
+            })
+            .unwrap();
+        let prompted_for_remote = Rc::new(Cell::new(None));
+        workspace.update_in(window_cx, |workspace, window, cx| {
+            workspace.set_prompt_for_open_path(Box::new({
+                let prompted_for_remote = prompted_for_remote.clone();
+                move |_, lister, _, cx| {
+                    prompted_for_remote.set(Some(!lister.is_local(cx)));
+                    let (sender, receiver) = futures::channel::oneshot::channel();
+                    sender
+                        .send(None)
+                        .expect("path prompt receiver should be open");
+                    receiver
+                }
+            }));
+            let fs = workspace.project().read(cx).fs().clone();
+            let weak = cx.weak_entity();
+            workspace.toggle_modal(window, cx, |window, cx| {
+                crate::RemoteServerProjects::new(false, fs, window, weak, cx)
+            });
+        });
+        window_cx.run_until_parked();
+        window_cx.dispatch_action(menu::Confirm);
+        window_cx.run_until_parked();
+
+        assert_eq!(prompted_for_remote.get(), Some(true));
     }
 
     #[gpui::test]

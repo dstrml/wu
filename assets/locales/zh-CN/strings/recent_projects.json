@@ -50,6 +50,7 @@
   "OK": "确定",
   "Open": "打开",
   "Open Folder": "打开文件夹",
+  "Open Folder in {name}": "在 {name} 中打开文件夹",
   "Open Local Folders": "打开本地文件夹",
   "Open Project in New Window": "在新窗口中打开项目",
   "Open Project in This Window": "在此窗口中打开项目",

@@ -4,6 +4,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Open another folder in the connected container or server.
 - Add a setting to disable extension auto-updates.
 - Fix input method resetting on window switch on X11.
 

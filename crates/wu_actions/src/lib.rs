@@ -539,6 +539,15 @@ pub struct OpenRemote {
     pub create_new_window: Option<bool>,
 }
 
+/// Opens another folder on the remote server, container, or WSL distro this window is connected to.
+#[derive(PartialEq, Clone, Deserialize, Default, JsonSchema, Action)]
+#[action(namespace = projects)]
+#[serde(deny_unknown_fields)]
+pub struct OpenFolderInRemote {
+    #[serde(default)]
+    pub create_new_window: Option<bool>,
+}
+
 /// Opens the dev container connection modal.
 #[derive(PartialEq, Clone, Deserialize, Default, JsonSchema, Action)]
 #[action(namespace = projects)]

@@ -11,6 +11,10 @@
     "description": "打开开发容器连接窗口。",
     "name": "打开开发容器"
   },
+  "projects::OpenFolderInRemote": {
+    "description": "在此窗口所连接的远程服务器、容器或 WSL 发行版上打开另一个文件夹。",
+    "name": "在远程中打开文件夹"
+  },
   "projects::OpenFolderInWsl": {
     "description": "在 WSL 中打开一个文件夹。",
     "name": "在 WSL 中打开文件夹"

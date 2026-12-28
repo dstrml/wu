@@ -950,6 +950,7 @@ impl Mode {
 }
 
 enum RemoteMatch {
+    OpenFolderInCurrentRemote,
     AddServer,
     AddDevContainer,
     AttachContainer,
@@ -988,7 +989,7 @@ struct RemoteServerPickerDelegate {
     selected_index: usize,
     query: String,
     has_open_project: bool,
-    is_local: bool,
+    current_remote: Option<SharedString>,
 }
 
 impl RemoteServerPickerDelegate {
@@ -996,7 +997,7 @@ impl RemoteServerPickerDelegate {
         remote_server_projects: WeakEntity<RemoteServerProjects>,
         ssh_config_servers: &BTreeSet<SharedString>,
         has_open_project: bool,
-        is_local: bool,
+        current_remote: Option<SharedString>,
         cx: &mut App,
     ) -> Self {
         let mut this = Self {
@@ -1006,7 +1007,7 @@ impl RemoteServerPickerDelegate {
             selected_index: 0,
             query: String::new(),
             has_open_project,
-            is_local,
+            current_remote,
         };
         this.rebuild_matches();
         this
@@ -1016,11 +1017,11 @@ impl RemoteServerPickerDelegate {
         &mut self,
         ssh_config_servers: &BTreeSet<SharedString>,
         has_open_project: bool,
-        is_local: bool,
+        current_remote: Option<SharedString>,
         cx: &mut App,
     ) {
         self.has_open_project = has_open_project;
-        self.is_local = is_local;
+        self.current_remote = current_remote;
         self.state = DefaultState::new(ssh_config_servers, cx);
         // Settings/ssh-config changes are rare, so re-applying the active query
         // synchronously here is fine; the per-keystroke path filters off-thread.
@@ -1034,12 +1035,14 @@ impl RemoteServerPickerDelegate {
     /// [`DefaultState::filtered_servers`].
     fn rebuild_matches(&mut self) {
         let has_open_project = self.has_open_project;
-        let is_local = self.is_local;
 
         let mut matches = Vec::new();
         if self.query.trim().is_empty() {
+            if self.current_remote.is_some() {
+                matches.push(RemoteMatch::OpenFolderInCurrentRemote);
+            }
             matches.push(RemoteMatch::AddServer);
-            if has_open_project && is_local {
+            if has_open_project && self.current_remote.is_none() {
                 matches.push(RemoteMatch::AddDevContainer);
             }
             matches.push(RemoteMatch::AttachContainer);
@@ -1287,6 +1290,27 @@ impl PickerDelegate for RemoteServerPickerDelegate {
         let remote_server_projects = self.remote_server_projects.clone();
         match entry {
             RemoteMatch::Separator | RemoteMatch::ServerHeader { .. } => {}
+            RemoteMatch::OpenFolderInCurrentRemote => {
+                remote_server_projects
+                    .update(cx, |this, cx| {
+                        let create_new_window = this.create_new_window;
+                        let workspace = this.workspace.clone();
+                        cx.emit(DismissEvent);
+                        window.defer(cx, move |window, cx| {
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    crate::open_folder_in_remote(
+                                        workspace,
+                                        Some(create_new_window),
+                                        window,
+                                        cx,
+                                    );
+                                })
+                                .log_err();
+                        });
+                    })
+                    .ok();
+            }
             RemoteMatch::AddServer => {
                 remote_server_projects
                     .update(cx, |this, cx| {
@@ -1412,6 +1436,12 @@ impl PickerDelegate for RemoteServerPickerDelegate {
                 server,
                 host_positions,
             } => self.render_server_header(*server, host_positions),
+            RemoteMatch::OpenFolderInCurrentRemote => Some(self.render_action_item(
+                ix,
+                IconName::Folder,
+                t!("Open Folder in {name}", name = self.current_remote.clone()?),
+                selected,
+            )),
             RemoteMatch::AddServer => Some(self.render_action_item(
                 ix,
                 IconName::Plus,
@@ -1667,7 +1697,7 @@ impl RemoteServerProjects {
                 remote_server_projects,
                 &BTreeSet::new(),
                 false,
-                true,
+                None,
                 cx,
             );
             Picker::list(delegate, window, cx).embedded()
@@ -2115,7 +2145,10 @@ impl RemoteServerProjects {
         }
     }
 
-    fn workspace_flags(workspace: &WeakEntity<Workspace>, cx: &App) -> (bool, bool) {
+    fn workspace_flags(
+        workspace: &WeakEntity<Workspace>,
+        cx: &App,
+    ) -> (bool, Option<SharedString>) {
         let has_open_project = workspace
             .upgrade()
             .map(|workspace| {
@@ -2128,22 +2161,25 @@ impl RemoteServerProjects {
                     .is_some()
             })
             .unwrap_or(false);
-        let is_local = workspace
+        let current_remote = workspace
             .upgrade()
-            .map(|workspace| workspace.read(cx).project().read(cx).is_local())
-            .unwrap_or(true);
-        (has_open_project, is_local)
+            .and_then(|workspace| {
+                let project = workspace.read(cx).project().read(cx);
+                project.remote_connection_options(cx)
+            })
+            .map(|options| options.display_name().into());
+        (has_open_project, current_remote)
     }
 
     /// Rebuilds the default picker's data from the latest settings/ssh-config
     /// and re-applies the current filter query.
     fn refresh_default_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ssh_config_servers = self.ssh_config_servers.clone();
-        let (has_open_project, is_local) = Self::workspace_flags(&self.workspace, cx);
+        let (has_open_project, current_remote) = Self::workspace_flags(&self.workspace, cx);
         self.default_picker.update(cx, |picker, cx| {
             picker
                 .delegate
-                .reload(&ssh_config_servers, has_open_project, is_local, cx);
+                .reload(&ssh_config_servers, has_open_project, current_remote, cx);
             picker.refresh(window, cx);
         });
     }

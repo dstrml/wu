@@ -25,7 +25,7 @@ use disconnected_overlay::DisconnectedOverlay;
 use fuzzy_nucleo::{StringMatch, StringMatchCandidate, match_strings};
 use gpui::{
     Action, AnyElement, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable,
-    Subscription, Task, TaskExt, WeakEntity, Window, actions, px,
+    PathPromptOptions, Subscription, Task, TaskExt, WeakEntity, Window, actions, px,
 };
 use i18n::{n, t};
 
@@ -33,7 +33,7 @@ use picker::{
     Picker, PickerDelegate, ScrollBehavior,
     highlighted_match_with_paths::{HighlightedMatch, HighlightedMatchWithPaths},
 };
-use project::{Worktree, git_store::Repository};
+use project::{DirectoryLister, Worktree, git_store::Repository};
 pub use remote_connections::RemoteSettings;
 pub use remote_servers::RemoteServerProjects;
 use settings::{DefaultOpenBehavior, Settings, WorktreeId};
@@ -48,9 +48,11 @@ use util::{ResultExt, paths::PathExt};
 use workspace::{
     AgentActivity, HistoryManager, ModalView, MultiWorkspace, OpenMode, OpenOptions, OpenVisible,
     RecentWorkspace, SerializedWorkspaceLocation, Workspace, WorkspaceDb, WorkspaceId,
-    notifications::DetachAndPromptErr, with_active_or_new_workspace,
+    WorkspaceMatching, notifications::DetachAndPromptErr, with_active_or_new_workspace,
 };
-use wu_actions::{AttachToRunningContainer, OpenDevContainer, OpenRecent, OpenRemote};
+use wu_actions::{
+    AttachToRunningContainer, OpenDevContainer, OpenFolderInRemote, OpenRecent, OpenRemote,
+};
 
 actions!(
     recent_projects,
@@ -296,6 +298,55 @@ pub(crate) fn default_open_in_new_window(cx: &App) -> bool {
         workspace::WorkspaceSettings::get_global(cx).default_open_behavior,
         DefaultOpenBehavior::NewWindow
     )
+}
+
+pub fn open_folder_in_remote(
+    workspace: &mut Workspace,
+    create_new_window: Option<bool>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let Some(connection_options) = project.read(cx).remote_connection_options(cx) else {
+        return;
+    };
+    let create_new_window = create_new_window.unwrap_or_else(|| default_open_in_new_window(cx));
+    let requesting_window = if create_new_window {
+        None
+    } else {
+        window.window_handle().downcast::<MultiWorkspace>()
+    };
+    let app_state = workspace.app_state().clone();
+    let paths = workspace.prompt_for_open_path(
+        PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: None,
+        },
+        DirectoryLister::Project(project),
+        window,
+        cx,
+    );
+    cx.spawn_in(window, async move |_, cx| {
+        let Some(paths) = paths.await.log_err().flatten() else {
+            return;
+        };
+        open_remote_project(
+            connection_options,
+            paths,
+            app_state,
+            OpenOptions {
+                workspace_matching: WorkspaceMatching::None,
+                requesting_window,
+                ..OpenOptions::default()
+            },
+            cx,
+        )
+        .await
+        .log_err();
+    })
+    .detach();
 }
 
 pub(crate) fn open_dev_container(
@@ -578,6 +629,15 @@ pub fn init(cx: &mut App) {
             let Some(window) = window else {
                 return;
             };
+            workspace.register_action_renderer(|div, workspace, _, cx| {
+                div.when(workspace.project().read(cx).is_remote(), |div| {
+                    div.on_action(cx.listener(
+                        |workspace, action: &OpenFolderInRemote, window, cx| {
+                            open_folder_in_remote(workspace, action.create_new_window, window, cx);
+                        },
+                    ))
+                })
+            });
             // Worktrees start scanning before this observer runs, so their update events can't trigger the auto-open.
             if workspace.open_in_dev_container() {
                 dev_container_suggest::open_dev_container_from_cli(workspace, window, cx);
