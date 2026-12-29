@@ -607,12 +607,11 @@ impl DirectWriteState {
                 break_ligatures = !break_ligatures;
             }
 
-            let mut runs = Vec::new();
             let mut renderer_context = RendererContext {
                 text_system: self,
                 components,
                 index_converter: StringIndexConverter::new(text),
-                runs: &mut runs,
+                runs: Vec::new(),
                 width: 0.0,
             };
             text_layout.Draw(
@@ -628,7 +627,7 @@ impl DirectWriteState {
                 width,
                 ascent,
                 descent,
-                runs,
+                runs: renderer_context.into_runs_in_visual_order(),
                 len: text.len(),
             })
         }
@@ -1389,67 +1388,20 @@ impl TextRenderer {
     }
 }
 
-struct RendererContext<'t, 'a, 'b> {
+struct RendererContext<'t, 'a> {
     text_system: &'t mut DirectWriteState,
     components: &'a DirectWriteComponents,
-    index_converter: StringIndexConverter<'a>,
-    runs: &'b mut Vec<ShapedRun>,
+    index_converter: StringIndexConverter,
+    runs: Vec<(f32, ShapedRun)>,
     width: f32,
 }
 
-#[derive(Debug)]
-struct ClusterAnalyzer<'t> {
-    utf16_idx: usize,
-    glyph_idx: usize,
-    glyph_count: usize,
-    cluster_map: &'t [u16],
-}
-
-impl<'t> ClusterAnalyzer<'t> {
-    fn new(cluster_map: &'t [u16], glyph_count: usize) -> Self {
-        ClusterAnalyzer {
-            utf16_idx: 0,
-            glyph_idx: 0,
-            glyph_count,
-            cluster_map,
-        }
-    }
-}
-
-impl Iterator for ClusterAnalyzer<'_> {
-    type Item = (usize, usize);
-
-    fn next(&mut self) -> Option<(usize, usize)> {
-        if self.utf16_idx >= self.cluster_map.len() {
-            return None; // No more clusters
-        }
-        let start_utf16_idx = self.utf16_idx;
-        let current_glyph = self.cluster_map[start_utf16_idx] as usize;
-
-        // Find the end of current cluster (where glyph index changes)
-        let mut end_utf16_idx = start_utf16_idx + 1;
-        while end_utf16_idx < self.cluster_map.len()
-            && self.cluster_map[end_utf16_idx] as usize == current_glyph
-        {
-            end_utf16_idx += 1;
-        }
-
-        let utf16_len = end_utf16_idx - start_utf16_idx;
-
-        // Calculate glyph count for this cluster
-        let next_glyph = if end_utf16_idx < self.cluster_map.len() {
-            self.cluster_map[end_utf16_idx] as usize
-        } else {
-            self.glyph_count
-        };
-
-        let glyph_count = next_glyph - current_glyph;
-
-        // Update state for next call
-        self.utf16_idx = end_utf16_idx;
-        self.glyph_idx = next_glyph;
-
-        Some((utf16_len, glyph_count))
+impl RendererContext<'_, '_> {
+    fn into_runs_in_visual_order(mut self) -> Vec<ShapedRun> {
+        // DirectWrite can deliver the parts of a right-to-left span rightmost first.
+        self.runs
+            .sort_by(|(left_a, _), (left_b, _)| left_a.total_cmp(left_b));
+        self.runs.into_iter().map(|(_, run)| run).collect()
     }
 }
 
@@ -1493,7 +1445,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
     fn DrawGlyphRun(
         &self,
         clientdrawingcontext: *const ::core::ffi::c_void,
-        _baselineoriginx: f32,
+        baselineoriginx: f32,
         _baselineoriginy: f32,
         _measuringmode: DWRITE_MEASURING_MODE,
         glyphrun: *const DWRITE_GLYPH_RUN,
@@ -1578,36 +1530,42 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
             )?
         };
 
-        let cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
-        let mut utf16_idx = desc.textPosition as usize;
-        let mut glyph_idx = 0;
+        let glyph_utf16_starts = glyph_utf16_start_indices(cluster_map, glyph_count);
+        // At odd bidi levels the glyphs extend leftwards from the baseline origin.
+        let is_rtl = glyphrun.bidiLevel % 2 == 1;
+        let mut advance = 0.0;
         let mut glyphs = Vec::with_capacity(glyph_count);
-        for (cluster_utf16_len, cluster_glyph_count) in cluster_analyzer {
-            context.index_converter.advance_to_utf16_ix(utf16_idx);
-            utf16_idx += cluster_utf16_len;
-            for (cluster_glyph_idx, glyph_id) in glyph_ids
-                [glyph_idx..(glyph_idx + cluster_glyph_count)]
-                .iter()
-                .enumerate()
-            {
-                let id = GlyphId(*glyph_id as u32);
-                let is_emoji =
-                    color_font && is_color_glyph(font_face, id, &context.components.factory);
-                let this_glyph_idx = glyph_idx + cluster_glyph_idx;
-                glyphs.push(ShapedGlyph {
-                    id,
-                    position: point(
-                        px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
-                        px(-glyph_offsets[this_glyph_idx].ascenderOffset),
-                    ),
-                    index: context.index_converter.utf8_ix,
-                    is_emoji,
-                });
-                context.width += glyph_advances[this_glyph_idx];
-            }
-            glyph_idx += cluster_glyph_count;
+        for (((glyph_id, glyph_advance), offset), utf16_start) in glyph_ids
+            .iter()
+            .zip(glyph_advances)
+            .zip(glyph_offsets)
+            .zip(glyph_utf16_starts)
+        {
+            let id = GlyphId(*glyph_id as u32);
+            let is_emoji = color_font && is_color_glyph(font_face, id, &context.components.factory);
+            let x = if is_rtl {
+                baselineoriginx - advance - glyph_advance - offset.advanceOffset
+            } else {
+                baselineoriginx + advance + offset.advanceOffset
+            };
+            advance += glyph_advance;
+            glyphs.push(ShapedGlyph {
+                id,
+                position: point(px(x), px(-offset.ascenderOffset)),
+                index: context
+                    .index_converter
+                    .utf8_ix_for_utf16_ix(desc.textPosition as usize + utf16_start),
+                is_emoji,
+            });
         }
-        context.runs.push(ShapedRun { font_id, glyphs });
+        let (left, right) = if is_rtl {
+            glyphs.sort_by(|a, b| a.position.x.as_f32().total_cmp(&b.position.x.as_f32()));
+            (baselineoriginx - advance, baselineoriginx)
+        } else {
+            (baselineoriginx, baselineoriginx + advance)
+        };
+        context.width = context.width.max(right);
+        context.runs.push((left, ShapedRun { font_id, glyphs }));
         Ok(())
     }
 
@@ -1679,43 +1637,58 @@ unsafe fn slice_from_nullable<'a, T>(
     }
 }
 
-struct StringIndexConverter<'a> {
-    text: &'a str,
-    utf8_ix: usize,
-    utf16_ix: usize,
+struct StringIndexConverter {
+    /// Empty for ASCII text, where UTF-16 and UTF-8 offsets are equal.
+    utf16_to_utf8: Vec<usize>,
+    len: usize,
 }
 
-impl<'a> StringIndexConverter<'a> {
-    fn new(text: &'a str) -> Self {
+impl StringIndexConverter {
+    fn new(text: &str) -> Self {
+        let mut utf16_to_utf8 = Vec::new();
+        if !text.is_ascii() {
+            utf16_to_utf8.push(0);
+            for (utf8_ix, character) in text.char_indices() {
+                utf16_to_utf8.extend(std::iter::repeat_n(
+                    utf8_ix + character.len_utf8(),
+                    character.len_utf16(),
+                ));
+            }
+        }
         Self {
-            text,
-            utf8_ix: 0,
-            utf16_ix: 0,
+            utf16_to_utf8,
+            len: text.len(),
         }
     }
 
-    #[allow(dead_code)]
-    fn advance_to_utf8_ix(&mut self, utf8_target: usize) {
-        for (ix, c) in self.text[self.utf8_ix..].char_indices() {
-            if self.utf8_ix + ix >= utf8_target {
-                self.utf8_ix += ix;
-                return;
-            }
-            self.utf16_ix += c.len_utf16();
+    fn utf8_ix_for_utf16_ix(&self, utf16_ix: usize) -> usize {
+        if self.utf16_to_utf8.is_empty() {
+            return utf16_ix.min(self.len);
         }
-        self.utf8_ix = self.text.len();
+        self.utf16_to_utf8
+            .get(utf16_ix)
+            .copied()
+            .unwrap_or(self.len)
+    }
+}
+
+fn glyph_utf16_start_indices(cluster_map: &[u16], glyph_count: usize) -> Vec<usize> {
+    let mut cluster_starts = vec![None; glyph_count];
+    for (utf16_ix, &glyph_ix) in cluster_map.iter().enumerate() {
+        if let Some(start) = cluster_starts.get_mut(glyph_ix as usize) {
+            start.get_or_insert(utf16_ix);
+        }
     }
 
-    fn advance_to_utf16_ix(&mut self, utf16_target: usize) {
-        for (ix, c) in self.text[self.utf8_ix..].char_indices() {
-            if self.utf16_ix >= utf16_target {
-                self.utf8_ix += ix;
-                return;
-            }
-            self.utf16_ix += c.len_utf16();
-        }
-        self.utf8_ix = self.text.len();
-    }
+    // Glyphs that don't start a cluster belong to the preceding glyph's cluster.
+    let mut previous = 0;
+    cluster_starts
+        .into_iter()
+        .map(|start| {
+            previous = start.unwrap_or(previous);
+            previous
+        })
+        .collect()
 }
 
 fn font_style_to_dwrite(style: FontStyle) -> DWRITE_FONT_STYLE {
@@ -1951,11 +1924,12 @@ const DEFAULT_LOCALE_NAME: PCWSTR = windows::core::w!("en-US");
 #[cfg(test)]
 mod tests {
     use super::{DirectWriteState, DirectWriteTextSystem, GPUState, GlyphLayerTexture};
-    use crate::direct_write::ClusterAnalyzer;
+    use crate::direct_write::{StringIndexConverter, glyph_utf16_start_indices};
     use crate::directx_devices::DirectXDevices;
     use anyhow::Result;
     use gpui::{
-        DevicePixels, Font, PlatformTextSystem, RenderGlyphParams, Rgba, bounds, point, px, size,
+        DevicePixels, Font, FontRun, PlatformTextSystem, RenderGlyphParams, Rgba, bounds, point,
+        px, size,
     };
     use std::ffi::c_void;
     use windows::Win32::Graphics::Direct3D11::{
@@ -1967,39 +1941,98 @@ mod tests {
 
     #[test]
     fn test_cluster_map() {
-        let cluster_map = [0];
-        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 1);
-        let next = analyzer.next();
-        assert_eq!(next, Some((1, 1)));
-        let next = analyzer.next();
-        assert_eq!(next, None);
-
-        let cluster_map = [0, 1, 2];
-        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 3);
-        let next = analyzer.next();
-        assert_eq!(next, Some((1, 1)));
-        let next = analyzer.next();
-        assert_eq!(next, Some((1, 1)));
-        let next = analyzer.next();
-        assert_eq!(next, Some((1, 1)));
-        let next = analyzer.next();
-        assert_eq!(next, None);
+        assert_eq!(glyph_utf16_start_indices(&[0], 1), [0]);
+        assert_eq!(glyph_utf16_start_indices(&[0, 1, 2], 3), [0, 1, 2]);
         // 👨‍👩‍👧‍👦👩‍💻
         let cluster_map = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4, 4, 4, 4];
-        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 5);
-        let next = analyzer.next();
-        assert_eq!(next, Some((11, 4)));
-        let next = analyzer.next();
-        assert_eq!(next, Some((5, 1)));
-        let next = analyzer.next();
-        assert_eq!(next, None);
+        assert_eq!(glyph_utf16_start_indices(&cluster_map, 5), [0, 0, 0, 0, 11]);
         // 👩‍💻
-        let cluster_map = [0, 0, 0, 0, 0];
-        let mut analyzer = ClusterAnalyzer::new(&cluster_map, 1);
-        let next = analyzer.next();
-        assert_eq!(next, Some((5, 1)));
-        let next = analyzer.next();
-        assert_eq!(next, None);
+        assert_eq!(glyph_utf16_start_indices(&[0, 0, 0, 0, 0], 1), [0]);
+    }
+
+    #[test]
+    fn test_cluster_map_handles_rtl_clusters() {
+        assert_eq!(
+            glyph_utf16_start_indices(&[4, 3, 2, 1, 0], 5),
+            [4, 3, 2, 1, 0]
+        );
+        assert_eq!(glyph_utf16_start_indices(&[2, 2, 0], 3), [2, 2, 0]);
+    }
+
+    #[test]
+    fn test_string_index_converter_handles_descending_utf16_indices() {
+        let text = "a😀ب";
+        let converter = StringIndexConverter::new(text);
+        assert_eq!(converter.utf8_ix_for_utf16_ix(4), text.len());
+        assert_eq!(converter.utf8_ix_for_utf16_ix(3), "a😀".len());
+        assert_eq!(converter.utf8_ix_for_utf16_ix(1), "a".len());
+        assert_eq!(converter.utf8_ix_for_utf16_ix(0), 0);
+        assert_eq!(converter.utf8_ix_for_utf16_ix(99), text.len());
+
+        let converter = StringIndexConverter::new("abc");
+        assert_eq!(converter.utf8_ix_for_utf16_ix(2), 2);
+        assert_eq!(converter.utf8_ix_for_utf16_ix(99), 3);
+    }
+
+    #[test]
+    fn rtl_runs_are_laid_out_in_visual_order() -> Result<()> {
+        let devices = DirectXDevices::new()?;
+        let text_system = DirectWriteTextSystem::new(&devices)?;
+        let font_id = text_system.font_id(&Font {
+            family: "Segoe UI".into(),
+            ..Default::default()
+        })?;
+        for (text, visual_order) in [
+            ("abc", vec![0, 1, 2]),
+            ("שלום", vec![3, 2, 1, 0]),
+            ("ab שלום cd", vec![0, 1, 2, 6, 5, 4, 3, 7, 8, 9]),
+            ("שלום abc", vec![3, 2, 1, 0, 4, 5, 6, 7]),
+            ("aאבb", vec![0, 2, 1, 3]),
+        ] {
+            let layout = text_system.layout_line(
+                text,
+                px(16.),
+                &[FontRun {
+                    len: text.len(),
+                    font_id,
+                }],
+            );
+            let glyphs: Vec<_> = layout.runs.iter().flat_map(|run| &run.glyphs).collect();
+            assert!(
+                glyphs.iter().map(|glyph| glyph.position.x).is_sorted(),
+                "{text:?}: {glyphs:?}"
+            );
+            let mut order: Vec<_> = glyphs
+                .iter()
+                .map(|glyph| text[..glyph.index].chars().count())
+                .collect();
+            order.dedup();
+            assert_eq!(order, visual_order, "{text:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_style_boundary_inside_an_rtl_span_preserves_visual_order() -> Result<()> {
+        let devices = DirectXDevices::new()?;
+        let text_system = DirectWriteTextSystem::new(&devices)?;
+        let font_id = text_system.font_id(&Font {
+            family: "Segoe UI".into(),
+            ..Default::default()
+        })?;
+        let runs = ["aא", "בb"].map(|part| FontRun {
+            len: part.len(),
+            font_id,
+        });
+        let layout = text_system.layout_line("aאבb", px(16.), &runs);
+        let indices: Vec<_> = layout
+            .runs
+            .iter()
+            .flat_map(|run| &run.glyphs)
+            .map(|glyph| glyph.index)
+            .collect();
+        assert_eq!(indices, [0, 3, 1, 5]);
+        Ok(())
     }
 
     #[test]

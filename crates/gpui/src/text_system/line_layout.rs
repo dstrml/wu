@@ -140,25 +140,25 @@ impl LineLayout {
         let mut right_runs = Vec::new();
 
         for run in &self.runs {
-            let split_pos = run.glyphs.partition_point(|g| g.index < byte_index);
+            // Glyphs of right-to-left text are in visual order, so their indices can descend.
+            let (left_glyphs, mut right_glyphs): (Vec<_>, Vec<_>) = run
+                .glyphs
+                .iter()
+                .cloned()
+                .partition(|glyph| glyph.index < byte_index);
 
-            if split_pos > 0 {
+            if !left_glyphs.is_empty() {
                 left_runs.push(ShapedRun {
                     font_id: run.font_id,
-                    glyphs: run.glyphs[..split_pos].to_vec(),
+                    glyphs: left_glyphs,
                 });
             }
 
-            if split_pos < run.glyphs.len() {
-                let right_glyphs = run.glyphs[split_pos..]
-                    .iter()
-                    .map(|g| ShapedGlyph {
-                        id: g.id,
-                        position: point(g.position.x - x_offset, g.position.y),
-                        index: g.index - byte_index,
-                        is_emoji: g.is_emoji,
-                    })
-                    .collect();
+            if !right_glyphs.is_empty() {
+                for glyph in &mut right_glyphs {
+                    glyph.index -= byte_index;
+                    glyph.position.x -= x_offset;
+                }
                 right_runs.push(ShapedRun {
                     font_id: run.font_id,
                     glyphs: right_glyphs,

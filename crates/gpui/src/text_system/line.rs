@@ -1326,6 +1326,35 @@ mod tests {
     }
 
     #[test]
+    fn test_split_at_descending_glyph_indices() {
+        let line = make_shaped_line(
+            "abcdef",
+            &[
+                (5, 0.0),
+                (4, 10.0),
+                (3, 20.0),
+                (2, 30.0),
+                (1, 40.0),
+                (0, 50.0),
+            ],
+            60.0,
+            &[],
+        );
+        let indices = |line: &ShapedLine| -> Vec<usize> {
+            line.runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+                .collect()
+        };
+
+        for split in 0..=6 {
+            let (left, right) = line.split_at(split);
+            assert_eq!(indices(&left), (0..split).rev().collect::<Vec<_>>());
+            assert_eq!(indices(&right), (0..6 - split).rev().collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
     fn test_split_at_glyph_rebasing() {
         // Two font runs (simulating a font fallback boundary at byte 3):
         //   run A (FontId 0): glyphs at bytes 0,1,2  positions 0,10,20

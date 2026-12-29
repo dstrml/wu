@@ -4,10 +4,11 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
-- Show the picker for questions Codex asks while working.
-- Open another folder in the connected container or server.
+- Fix reversed Arabic text on Windows.
+- Show the picker for Codex's async questions.
 - Add a setting to disable extension auto-updates.
 - Fix input method resetting on window switch on X11.
+- Open another folder in the connected container or server.
 
 ## 1.8.1 - 2026-12-22
 
