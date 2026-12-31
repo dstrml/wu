@@ -4,6 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+## 1.9.0 - 2026-12-31
+
 - Install the CLI in user scope when possible.
 - Search in agent chats from the search panel.
 - Fix Arabic text rendered in reverse on Windows.
