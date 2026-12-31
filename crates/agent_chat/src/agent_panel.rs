@@ -37,6 +37,8 @@ use workspace::{
 
 mod saved_messages;
 
+pub(crate) use saved_messages::show_missing_message;
+
 const AGENT_PANEL_KEY: &str = "AgentPanel";
 
 const SPACE_SM: f32 = 8.0;

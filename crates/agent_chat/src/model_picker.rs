@@ -66,7 +66,7 @@ pub(crate) fn agent_icon(kind: AgentKind) -> Icon {
     }
 }
 
-fn agent_icon_name(kind: AgentKind) -> IconName {
+pub(crate) fn agent_icon_name(kind: AgentKind) -> IconName {
     match kind {
         AgentKind::Claude => IconName::AgentClaude,
         AgentKind::Codex => IconName::AgentCodex,

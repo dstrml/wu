@@ -2,6 +2,7 @@ use crate::{
     EXCLUDE_PLACEHOLDER, INCLUDE_PLACEHOLDER, REPLACE_PLACEHOLDER, ReplaceAll, ReplaceNext,
     SearchOption, SearchOptions, SearchSource, ToggleCaseSensitive, ToggleIncludeIgnored,
     ToggleRegex, ToggleReplace, ToggleWholeWord,
+    chat_search::{ChatLocation, ChatSearchProvider, ChatSearchResults, ClearHighlights},
     project_search::{
         ProjectSearch, ProjectSearchSettings, ProjectSearchView, QuerySeed, SearchMode,
         ToggleFilters, contains_uppercase, query_seed, split_glob_patterns,
@@ -29,11 +30,15 @@ use project::{Project, ProjectPath, search::SearchQuery};
 use settings::{DockSide, IntoGpui, RegisterSetting, Settings, SettingsStore};
 use std::{ops::Range, sync::Arc, time::Duration};
 use text::{Bias, ToPoint as _};
-use ui::{Icon, IconButton, IconButtonShape, IconName, Label, ListItem, Tooltip, prelude::*};
+use ui::{
+    Icon, IconButton, IconButtonShape, IconName, Label, ListItem, ToggleButtonGroup,
+    ToggleButtonSimple, Tooltip, prelude::*,
+};
 use util::paths::{PathMatcher, PathStyle};
 use workspace::{
     DeploySearch, HideStatusItem, Workspace,
     dock::{DockPosition, Panel, PanelEvent},
+    notifications::NotifyTaskExt as _,
     searchable::{SearchToken, SearchableItem as _},
 };
 
@@ -113,6 +118,12 @@ pub struct SearchPanel {
     files: Vec<FileResult>,
     entries: Vec<Entry>,
     collapsed_files: HashSet<BufferId>,
+    chats: ChatSearchResults,
+    chats_query: Option<Arc<SearchQuery>>,
+    pending_chat_search: Option<Task<()>>,
+    tab: ResultsTab,
+    collapsed_chats: HashSet<SharedString>,
+    highlighted_chats: Vec<ClearHighlights>,
     selected_entry: Option<Entry>,
     scroll_handle: UniformListScrollHandle,
     debounced_search: Option<Task<()>>,
@@ -132,11 +143,32 @@ struct FileResult {
 enum Entry {
     File(usize),
     Match { file: usize, index: usize },
+    Chat(usize),
+    ChatMatch { chat: usize, index: usize },
 }
 
-struct MatchLine {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ResultsTab {
+    #[default]
+    Files,
+    Chats,
+}
+
+pub struct MatchLine {
     text: String,
     match_range: Range<usize>,
+}
+
+impl MatchLine {
+    pub fn in_text(text: &str, range: Range<usize>) -> Self {
+        let line_start = text[..range.start].rfind('\n').map_or(0, |index| index + 1);
+        let line = text[line_start..].lines().next().unwrap_or_default();
+        let columns = range.start - line_start..range.end - line_start;
+        trimmed_match_line(line.len(), columns, |columns| {
+            line[line.floor_char_boundary(columns.start)..line.floor_char_boundary(columns.end)]
+                .to_string()
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,7 +229,13 @@ impl SearchPanel {
                     &excluded_files_editor,
                     |this, _, event: &EditorEvent, cx| this.filter_edited(event, cx),
                 ),
-                cx.observe_global::<SettingsStore>(|_, cx| cx.notify()),
+                cx.observe_global_in::<SettingsStore>(window, |this: &mut Self, window, cx| {
+                    if !this.can_search_chats(cx) {
+                        this.clear_chats();
+                        this.show_tab(ResultsTab::Files, window, cx);
+                    }
+                    cx.notify();
+                }),
             ];
 
             Self {
@@ -221,6 +259,12 @@ impl SearchPanel {
                 files: Vec::new(),
                 entries: Vec::new(),
                 collapsed_files: HashSet::default(),
+                chats: ChatSearchResults::default(),
+                chats_query: None,
+                pending_chat_search: None,
+                tab: ResultsTab::default(),
+                collapsed_chats: HashSet::default(),
+                highlighted_chats: Vec::new(),
                 selected_entry: None,
                 scroll_handle: UniformListScrollHandle::new(),
                 debounced_search: None,
@@ -252,6 +296,12 @@ impl SearchPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if action.replace_enabled
+            || action.included_files.is_some()
+            || action.excluded_files.is_some()
+        {
+            self.show_tab(ResultsTab::Files, window, cx);
+        }
         self.replace_enabled |= action.replace_enabled;
         for (option, enabled) in [
             (SearchOptions::REGEX, action.regex),
@@ -348,12 +398,14 @@ impl SearchPanel {
             self.error = None;
             self.pending_replace_all = false;
             self.search.update(cx, |search, cx| search.clear(cx));
+            self.clear_chats();
             cx.notify();
             return;
         }
         match self.build_query(cx) {
             Ok(query) => {
                 self.error = None;
+                self.search_chats(query.clone(), cx);
                 self.search
                     .update(cx, |search, cx| search.search(query, mode, false, cx));
             }
@@ -363,6 +415,65 @@ impl SearchPanel {
             }
         }
         cx.notify();
+    }
+
+    fn search_chats(&mut self, query: SearchQuery, cx: &mut Context<Self>) {
+        if !self.can_search_chats(cx) {
+            return;
+        }
+        let Some(search) = cx
+            .try_global::<ChatSearchProvider>()
+            .map(|provider| provider.search)
+        else {
+            return;
+        };
+        let query = Arc::new(query);
+        let results = search(&self.project, query.clone(), cx);
+        self.pending_chat_search = Some(cx.spawn(async move |this, cx| {
+            let results = results.await;
+            this.update(cx, |this, cx| {
+                this.pending_chat_search = None;
+                this.chats = results;
+                this.chats_query = Some(query);
+                this.rebuild_entries();
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn can_search_chats(&self, cx: &App) -> bool {
+        cx.try_global::<ChatSearchProvider>()
+            .is_some_and(|provider| (provider.is_available)(&self.project, cx))
+    }
+
+    fn show_tab(&mut self, tab: ResultsTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.selected_entry = None;
+        self.rebuild_entries();
+        self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+        let file_inputs = [
+            &self.replacement_editor,
+            &self.included_files_editor,
+            &self.excluded_files_editor,
+        ];
+        if file_inputs
+            .iter()
+            .any(|editor| editor.focus_handle(cx).is_focused(window))
+        {
+            self.focus_query_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn clear_chats(&mut self) {
+        self.pending_chat_search = None;
+        self.chats = ChatSearchResults::default();
+        self.chats_query = None;
+        self.rebuild_entries();
     }
 
     fn build_query(&self, cx: &App) -> Result<SearchQuery> {
@@ -454,13 +565,28 @@ impl SearchPanel {
 
     fn rebuild_entries(&mut self) {
         let mut entries = Vec::new();
-        for (file_index, file) in self.files.iter().enumerate() {
-            entries.push(Entry::File(file_index));
-            if !self.collapsed_files.contains(&file.buffer_id) {
-                entries.extend((0..file.matches.len()).map(|index| Entry::Match {
-                    file: file_index,
-                    index,
-                }));
+        match self.tab {
+            ResultsTab::Files => {
+                for (file_index, file) in self.files.iter().enumerate() {
+                    entries.push(Entry::File(file_index));
+                    if !self.collapsed_files.contains(&file.buffer_id) {
+                        entries.extend((0..file.matches.len()).map(|index| Entry::Match {
+                            file: file_index,
+                            index,
+                        }));
+                    }
+                }
+            }
+            ResultsTab::Chats => {
+                for (chat_index, chat) in self.chats.chats.iter().enumerate() {
+                    entries.push(Entry::Chat(chat_index));
+                    if !self.collapsed_chats.contains(&chat.id) {
+                        entries.extend((0..chat.matches.len()).map(|index| Entry::ChatMatch {
+                            chat: chat_index,
+                            index,
+                        }));
+                    }
+                }
             }
         }
         self.entries = entries;
@@ -476,8 +602,14 @@ impl SearchPanel {
         self.entries.iter().position(|entry| *entry == selected)
     }
 
-    fn match_count(&self) -> usize {
-        self.files.iter().map(|file| file.matches.len()).sum()
+    fn match_count(&self, tab: ResultsTab) -> usize {
+        match tab {
+            ResultsTab::Files => self.files.iter().map(|file| file.matches.len()).sum(),
+            ResultsTab::Chats => {
+                let chats = &self.chats.chats;
+                chats.iter().map(|chat| chat.matches.len()).sum()
+            }
+        }
     }
 
     fn select_index(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,9 +675,12 @@ impl SearchPanel {
     fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_handle.is_focused(window) {
             match self.selected_entry {
-                Some(Entry::File(file)) => self.toggle_file(file, cx),
+                Some(entry @ (Entry::File(_) | Entry::Chat(_))) => self.toggle_entry(entry, cx),
                 Some(Entry::Match { file, index }) => {
                     self.open_match(file, index, true, false, window, cx)
+                }
+                Some(Entry::ChatMatch { chat, index }) => {
+                    self.open_chat_match(chat, index, window, cx)
                 }
                 None => cx.propagate(),
             }
@@ -572,10 +707,11 @@ impl SearchPanel {
 
     fn cycle_field(&mut self, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
         let mut handles = vec![self.query_editor.focus_handle(cx)];
-        if self.replace_enabled {
+        let shows_files = self.tab == ResultsTab::Files;
+        if self.replace_enabled && shows_files {
             handles.push(self.replacement_editor.focus_handle(cx));
         }
-        if self.filters_enabled {
+        if self.filters_enabled && shows_files {
             handles.push(self.included_files_editor.focus_handle(cx));
             handles.push(self.excluded_files_editor.focus_handle(cx));
         }
@@ -596,28 +732,50 @@ impl SearchPanel {
         cx.notify();
     }
 
-    fn toggle_file(&mut self, file_index: usize, cx: &mut Context<Self>) {
-        let Some(file) = self.files.get(file_index) else {
-            return;
-        };
-        if !self.collapsed_files.remove(&file.buffer_id) {
-            self.collapsed_files.insert(file.buffer_id);
+    fn is_collapsed(&self, entry: Entry) -> bool {
+        match entry {
+            Entry::File(file) => self
+                .files
+                .get(file)
+                .is_some_and(|file| self.collapsed_files.contains(&file.buffer_id)),
+            Entry::Chat(chat) => self
+                .chats
+                .chats
+                .get(chat)
+                .is_some_and(|chat| self.collapsed_chats.contains(&chat.id)),
+            Entry::Match { .. } | Entry::ChatMatch { .. } => false,
         }
-        self.selected_entry = Some(Entry::File(file_index));
-        self.rebuild_entries();
-        cx.notify();
     }
 
-    fn set_file_collapsed(&mut self, file_index: usize, collapsed: bool, cx: &mut Context<Self>) {
-        let Some(file) = self.files.get(file_index) else {
-            return;
-        };
-        if collapsed {
-            self.collapsed_files.insert(file.buffer_id);
-        } else {
-            self.collapsed_files.remove(&file.buffer_id);
+    fn toggle_entry(&mut self, entry: Entry, cx: &mut Context<Self>) {
+        self.set_collapsed(entry, !self.is_collapsed(entry), cx);
+    }
+
+    fn set_collapsed(&mut self, entry: Entry, collapsed: bool, cx: &mut Context<Self>) {
+        match entry {
+            Entry::File(file) => {
+                let Some(file) = self.files.get(file) else {
+                    return;
+                };
+                if collapsed {
+                    self.collapsed_files.insert(file.buffer_id);
+                } else {
+                    self.collapsed_files.remove(&file.buffer_id);
+                }
+            }
+            Entry::Chat(chat) => {
+                let Some(chat) = self.chats.chats.get(chat) else {
+                    return;
+                };
+                if collapsed {
+                    self.collapsed_chats.insert(chat.id.clone());
+                } else {
+                    self.collapsed_chats.remove(&chat.id);
+                }
+            }
+            Entry::Match { .. } | Entry::ChatMatch { .. } => return,
         }
-        self.selected_entry = Some(Entry::File(file_index));
+        self.selected_entry = Some(entry);
         self.rebuild_entries();
         cx.notify();
     }
@@ -629,11 +787,15 @@ impl SearchPanel {
         cx: &mut Context<Self>,
     ) {
         match self.selected_entry {
-            Some(Entry::File(file)) => self.set_file_collapsed(file, true, cx),
             Some(Entry::Match { file, .. }) => {
                 self.selected_entry = Some(Entry::File(file));
                 cx.notify();
             }
+            Some(Entry::ChatMatch { chat, .. }) => {
+                self.selected_entry = Some(Entry::Chat(chat));
+                cx.notify();
+            }
+            Some(entry) => self.set_collapsed(entry, true, cx),
             None => {}
         }
     }
@@ -644,8 +806,8 @@ impl SearchPanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Entry::File(file)) = self.selected_entry {
-            self.set_file_collapsed(file, false, cx);
+        if let Some(entry) = self.selected_entry {
+            self.set_collapsed(entry, false, cx);
         }
     }
 
@@ -655,14 +817,23 @@ impl SearchPanel {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.collapsed_files
-            .extend(self.files.iter().map(|file| file.buffer_id));
+        match self.tab {
+            ResultsTab::Files => self
+                .collapsed_files
+                .extend(self.files.iter().map(|file| file.buffer_id)),
+            ResultsTab::Chats => self
+                .collapsed_chats
+                .extend(self.chats.chats.iter().map(|chat| chat.id.clone())),
+        }
         self.rebuild_entries();
         cx.notify();
     }
 
     fn expand_all_entries(&mut self, _: &ExpandAllEntries, _: &mut Window, cx: &mut Context<Self>) {
-        self.collapsed_files.clear();
+        match self.tab {
+            ResultsTab::Files => self.collapsed_files.clear(),
+            ResultsTab::Chats => self.collapsed_chats.clear(),
+        }
         self.rebuild_entries();
         cx.notify();
     }
@@ -671,6 +842,7 @@ impl SearchPanel {
         self.query_editor
             .update(cx, |editor, cx| editor.set_text("", window, cx));
         self.collapsed_files.clear();
+        self.collapsed_chats.clear();
         self.selected_entry = None;
         self.search(SearchMode::Manual, cx);
         self.focus_query_editor(window, cx);
@@ -689,7 +861,8 @@ impl SearchPanel {
     }
 
     fn toggle_replace(&mut self, _: &ToggleReplace, window: &mut Window, cx: &mut Context<Self>) {
-        self.replace_enabled = !self.replace_enabled;
+        self.replace_enabled = !self.replace_enabled || self.tab == ResultsTab::Chats;
+        self.show_tab(ResultsTab::Files, window, cx);
         if self.replace_enabled {
             window.focus(&self.replacement_editor.focus_handle(cx), cx);
         } else if self.replacement_editor.focus_handle(cx).is_focused(window) {
@@ -699,7 +872,8 @@ impl SearchPanel {
     }
 
     fn toggle_filters(&mut self, _: &ToggleFilters, window: &mut Window, cx: &mut Context<Self>) {
-        self.filters_enabled = !self.filters_enabled;
+        self.filters_enabled = !self.filters_enabled || self.tab == ResultsTab::Chats;
+        self.show_tab(ResultsTab::Files, window, cx);
         if !self.filters_enabled
             && (self
                 .included_files_editor
@@ -719,6 +893,9 @@ impl SearchPanel {
     }
 
     fn replace_all(&mut self, _: &ReplaceAll, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == ResultsTab::Chats {
+            return;
+        }
         if self.search.read(cx).pending_search.is_some() {
             self.pending_replace_all = true;
             return;
@@ -737,7 +914,7 @@ impl SearchPanel {
         match self.selected_entry {
             Some(Entry::Match { file, index }) => self.replace_match(file, index, window, cx),
             Some(Entry::File(file)) => self.replace_file(file, window, cx),
-            None => {}
+            Some(Entry::Chat(_) | Entry::ChatMatch { .. }) | None => {}
         }
     }
 
@@ -857,6 +1034,57 @@ impl SearchPanel {
                 })
                 .ok();
         }
+        for clear_highlights in self.highlighted_chats.drain(..) {
+            clear_highlights(cx);
+        }
+    }
+
+    fn open_chat_match(
+        &mut self,
+        chat_index: usize,
+        match_index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(chat) = self.chats.chats.get(chat_index) else {
+            return;
+        };
+        let Some(found) = chat.matches.get(match_index) else {
+            return;
+        };
+        let location = ChatLocation {
+            chat_id: chat.id.clone(),
+            entry: found.entry,
+            range: found.range.clone(),
+        };
+        let (Some(query), Some(open), Some(workspace)) = (
+            self.chats_query.clone(),
+            cx.try_global::<ChatSearchProvider>()
+                .map(|provider| provider.open),
+            self.workspace.upgrade(),
+        ) else {
+            return;
+        };
+        self.selected_entry = Some(Entry::ChatMatch {
+            chat: chat_index,
+            index: match_index,
+        });
+        let highlight_generation = self.highlight_generation;
+        let opened = workspace.update(cx, |workspace, cx| {
+            open(workspace, location, query, window, cx)
+        });
+        cx.spawn(async move |this, cx| {
+            let clear_highlights = opened.await?;
+            this.update(cx, |this, cx| {
+                if this.highlight_generation == highlight_generation {
+                    this.highlighted_chats.push(clear_highlights);
+                } else {
+                    clear_highlights(cx);
+                }
+            })
+        })
+        .detach_and_notify_err(self.workspace.clone(), window, cx);
+        cx.notify();
     }
 
     fn open_match(
@@ -1082,6 +1310,7 @@ impl SearchPanel {
                 query_focus_handle,
             )
             .into_any_element();
+        let shows_files = self.tab == ResultsTab::Files;
         let filter_label = |text: SharedString| {
             Label::new(text)
                 .size(LabelSize::XSmall)
@@ -1098,7 +1327,7 @@ impl SearchPanel {
                 h_flex()
                     .gap_1()
                     .items_stretch()
-                    .child(replace_toggle)
+                    .when(shows_files, |this| this.child(replace_toggle))
                     .child(
                         v_flex()
                             .flex_1()
@@ -1110,7 +1339,7 @@ impl SearchPanel {
                                 window,
                                 cx,
                             ))
-                            .when(self.replace_enabled, |this| {
+                            .when(self.replace_enabled && shows_files, |this| {
                                 this.child(self.render_input(
                                     &self.replacement_editor,
                                     Some(replace_all_button),
@@ -1120,7 +1349,7 @@ impl SearchPanel {
                             }),
                     ),
             )
-            .when(self.filters_enabled, |this| {
+            .when(self.filters_enabled && shows_files, |this| {
                 this.child(
                     v_flex()
                         .pl_5()
@@ -1140,17 +1369,53 @@ impl SearchPanel {
                     Label::new(error)
                         .size(LabelSize::Small)
                         .color(Color::Error)
-                        .ml_5(),
+                        .when(shows_files, |this| this.ml_5()),
                 )
             })
+    }
+
+    fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
+        let tab_button = |tab: ResultsTab, name: SharedString| {
+            let label = match self.match_count(tab) {
+                0 => name,
+                count => format!("{name} ({count})").into(),
+            };
+            ToggleButtonSimple::new(
+                label,
+                cx.listener(move |this, _, window, cx| this.show_tab(tab, window, cx)),
+            )
+        };
+        div().px_2().pb_1().child(
+            ToggleButtonGroup::single_row(
+                "search-panel-tabs",
+                [
+                    tab_button(ResultsTab::Files, t!("Files")),
+                    tab_button(ResultsTab::Chats, t!("Chats")),
+                ],
+            )
+            .selected_index(self.tab as usize),
+        )
     }
 
     fn render_toolbar(&self, cx: &Context<Self>) -> impl IntoElement {
         let search = self.search.read(cx);
         let state = search.search_state();
         let has_query = !self.query_text(cx).is_empty();
-        let match_count = self.match_count();
-        let summary: Option<SharedString> = if search.pending_search.is_some() && match_count == 0 {
+        let match_count = self.match_count(self.tab);
+        let shows_files = self.tab == ResultsTab::Files;
+        let (is_searching, limit_reached, found_nothing) = match self.tab {
+            ResultsTab::Files => (
+                search.pending_search.is_some(),
+                state.limit_reached(),
+                state.no_results_so_far(),
+            ),
+            ResultsTab::Chats => (
+                self.pending_chat_search.is_some(),
+                self.chats.limit_reached,
+                self.chats_query.is_some(),
+            ),
+        };
+        let summary: Option<SharedString> = if is_searching && match_count == 0 {
             Some(t!("Searching…"))
         } else if match_count > 0 {
             let results = if match_count == 1 {
@@ -1158,11 +1423,13 @@ impl SearchPanel {
             } else {
                 t!("{count} results", count = match_count)
             };
-            let files = match self.files.len() {
-                1 => t!("1 file"),
-                count => t!("{count} files", count = count),
+            let files = match (self.tab, self.files.len(), self.chats.chats.len()) {
+                (ResultsTab::Files, 1, _) => t!("1 file"),
+                (ResultsTab::Files, count, _) => t!("{count} files", count = count),
+                (ResultsTab::Chats, _, 1) => t!("1 chat"),
+                (ResultsTab::Chats, _, count) => t!("{count} chats", count = count),
             };
-            if state.limit_reached() {
+            if limit_reached {
                 Some(t!(
                     "{results} in {files}, limit reached",
                     results = results,
@@ -1171,7 +1438,7 @@ impl SearchPanel {
             } else {
                 Some(t!("{results} in {files}", results = results, files = files))
             }
-        } else if has_query && state.no_results_so_far() {
+        } else if has_query && found_nothing {
             Some(t!("No results found"))
         } else {
             None
@@ -1197,7 +1464,7 @@ impl SearchPanel {
                     move |_, window, cx| focus_handle.dispatch_action(action, window, cx)
                 })
         };
-        let has_results = !self.files.is_empty();
+        let has_results = match_count > 0;
         h_flex()
             .h_7()
             .pl_2()
@@ -1239,33 +1506,35 @@ impl SearchPanel {
                         &CollapseAllEntries,
                         has_results,
                     ))
-                    .child(action_button(
-                        "search-panel-open-in-editor",
-                        IconName::FileDiff,
-                        n!("Open in Editor"),
-                        &OpenInEditor,
-                        has_results,
-                    ))
-                    .child(
-                        IconButton::new("search-panel-toggle-filters", IconName::Ellipsis)
-                            .shape(IconButtonShape::Square)
-                            .icon_size(IconSize::Small)
-                            .toggle_state(self.filters_enabled)
-                            .tooltip({
-                                let focus_handle = query_focus_handle.clone();
-                                move |_, cx| {
-                                    Tooltip::for_action_in(
-                                        t!("Toggle Search Details"),
-                                        &ToggleFilters,
-                                        &focus_handle,
-                                        cx,
-                                    )
-                                }
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_filters(&ToggleFilters, window, cx);
-                            })),
-                    ),
+                    .when(shows_files, |this| {
+                        this.child(action_button(
+                            "search-panel-open-in-editor",
+                            IconName::FileDiff,
+                            n!("Open in Editor"),
+                            &OpenInEditor,
+                            has_results,
+                        ))
+                        .child(
+                            IconButton::new("search-panel-toggle-filters", IconName::Ellipsis)
+                                .shape(IconButtonShape::Square)
+                                .icon_size(IconSize::Small)
+                                .toggle_state(self.filters_enabled)
+                                .tooltip({
+                                    let focus_handle = query_focus_handle.clone();
+                                    move |_, cx| {
+                                        Tooltip::for_action_in(
+                                            t!("Toggle Search Details"),
+                                            &ToggleFilters,
+                                            &focus_handle,
+                                            cx,
+                                        )
+                                    }
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_filters(&ToggleFilters, window, cx);
+                                })),
+                        )
+                    }),
             )
     }
 
@@ -1300,15 +1569,13 @@ impl SearchPanel {
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         let file = self.files.get(file_index)?;
-        let is_expanded = !self.collapsed_files.contains(&file.buffer_id);
+        let entry = Entry::File(file_index);
         let icon =
             file_icons::FileIcons::get_icon(file.project_path.path.as_std_path(), cx).map(|icon| {
                 Icon::from_path(icon)
                     .color(Color::Muted)
                     .size(IconSize::Small)
             });
-        let count = file.matches.len();
-        let colors = cx.theme().colors();
         let replace_button = self.replace_enabled.then(|| {
             IconButton::new(
                 ("search-panel-replace-file", file_index),
@@ -1323,8 +1590,8 @@ impl SearchPanel {
             }))
         });
         let item = ListItem::new(("search-panel-file", file_index))
-            .toggle(is_expanded)
-            .on_toggle(cx.listener(move |this, _, _, cx| this.toggle_file(file_index, cx)))
+            .toggle(!self.is_collapsed(entry))
+            .on_toggle(cx.listener(move |this, _, _, cx| this.toggle_entry(entry, cx)))
             .when_some(icon, |this, icon| this.start_slot(icon))
             .child(
                 h_flex()
@@ -1345,22 +1612,16 @@ impl SearchPanel {
                     }),
             )
             .end_slot(
-                h_flex().flex_none().gap_1().children(replace_button).child(
-                    div()
-                        .px_1p5()
-                        .rounded_full()
-                        .bg(colors.element_background)
-                        .child(
-                            Label::new(count.to_string())
-                                .size(LabelSize::XSmall)
-                                .color(Color::Muted),
-                        ),
-                ),
+                h_flex()
+                    .flex_none()
+                    .gap_1()
+                    .children(replace_button)
+                    .child(count_badge(file.matches.len(), cx)),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_file(file_index, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_entry(entry, cx)));
         Some(self.render_row(
             ("search-panel-file-row", file_index),
-            Entry::File(file_index),
+            entry,
             item,
             window,
             cx,
@@ -1391,8 +1652,6 @@ impl SearchPanel {
                     .replacement_for(&line.text, line.match_range.clone())
                     .map(|replacement| replacement.into_owned())
             });
-        let mut text_style = window.text_style();
-        text_style.font_size = ui::TextSize::Small.rems(cx).into();
         let (text, highlights) = match replacement {
             Some(replacement) => {
                 let (before, rest) = line.text.split_at(line.match_range.start);
@@ -1423,18 +1682,8 @@ impl SearchPanel {
                     ],
                 )
             }
-            None => (
-                line.text,
-                vec![(
-                    line.match_range,
-                    HighlightStyle {
-                        background_color: Some(colors.search_match_background),
-                        ..HighlightStyle::default()
-                    },
-                )],
-            ),
+            None => (line.text, vec![(line.match_range, match_highlight(cx))]),
         };
-        let label = StyledText::new(text).with_default_highlights(&text_style, highlights);
         let replace_button = self.replace_enabled.then(|| {
             IconButton::new(
                 SharedString::from(format!("search-panel-replace-{file_index}-{match_index}")),
@@ -1453,14 +1702,7 @@ impl SearchPanel {
         )))
         .indent_level(1)
         .indent_step_size(INDENT_STEP)
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(label),
-        )
+        .child(match_text(text, highlights, window, cx))
         .when_some(replace_button, |this, button| {
             this.end_slot_on_hover(button)
         })
@@ -1490,6 +1732,72 @@ impl SearchPanel {
         ))
     }
 
+    fn render_chat(
+        &self,
+        chat_index: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let chat = self.chats.chats.get(chat_index)?;
+        let entry = Entry::Chat(chat_index);
+        let item = ListItem::new(("search-panel-chat", chat_index))
+            .toggle(!self.is_collapsed(entry))
+            .on_toggle(cx.listener(move |this, _, _, cx| this.toggle_entry(entry, cx)))
+            .start_slot(
+                Icon::new(chat.icon)
+                    .color(Color::Muted)
+                    .size(IconSize::Small),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(Label::new(chat.title.clone()).single_line().truncate()),
+            )
+            .end_slot(count_badge(chat.matches.len(), cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_entry(entry, cx)));
+        Some(self.render_row(
+            ("search-panel-chat-row", chat_index),
+            entry,
+            item,
+            window,
+            cx,
+        ))
+    }
+
+    fn render_chat_match(
+        &self,
+        chat_index: usize,
+        match_index: usize,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let chat = self.chats.chats.get(chat_index)?;
+        let line = &chat.matches.get(match_index)?.line;
+        let highlights = vec![(line.match_range.clone(), match_highlight(cx))];
+        let item = ListItem::new(SharedString::from(format!(
+            "search-panel-chat-match-{chat_index}-{match_index}"
+        )))
+        .indent_level(1)
+        .indent_step_size(INDENT_STEP)
+        .child(match_text(line.text.clone(), highlights, window, cx))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_chat_match(chat_index, match_index, window, cx);
+        }));
+        Some(self.render_row(
+            SharedString::from(format!(
+                "search-panel-chat-match-row-{chat_index}-{match_index}"
+            )),
+            Entry::ChatMatch {
+                chat: chat_index,
+                index: match_index,
+            },
+            item,
+            window,
+            cx,
+        ))
+    }
+
     fn render_results(&self, cx: &Context<Self>) -> impl IntoElement {
         let entry_count = self.entries.len();
         div().flex_1().min_h_0().pt_0p5().child(
@@ -1506,6 +1814,10 @@ impl SearchPanel {
                             Entry::Match { file, index } => {
                                 this.render_match(file, index, window, cx)
                             }
+                            Entry::Chat(chat) => this.render_chat(chat, window, cx),
+                            Entry::ChatMatch { chat, index } => {
+                                this.render_chat_match(chat, index, window, cx)
+                            }
                         })
                         .collect()
                 }),
@@ -1514,6 +1826,41 @@ impl SearchPanel {
             .size_full(),
         )
     }
+}
+
+fn count_badge(count: usize, cx: &App) -> impl IntoElement {
+    div()
+        .px_1p5()
+        .rounded_full()
+        .bg(cx.theme().colors().element_background)
+        .child(
+            Label::new(count.to_string())
+                .size(LabelSize::XSmall)
+                .color(Color::Muted),
+        )
+}
+
+fn match_highlight(cx: &App) -> HighlightStyle {
+    HighlightStyle {
+        background_color: Some(cx.theme().colors().search_match_background),
+        ..HighlightStyle::default()
+    }
+}
+
+fn match_text(
+    text: String,
+    highlights: Vec<(Range<usize>, HighlightStyle)>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let mut text_style = window.text_style();
+    text_style.font_size = ui::TextSize::Small.rems(cx).into();
+    div()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(StyledText::new(text).with_default_highlights(&text_style, highlights))
 }
 
 fn single_line_editor(placeholder: &str, window: &mut Window, cx: &mut App) -> Entity<Editor> {
@@ -1555,7 +1902,16 @@ fn match_line_between(buffer: &text::BufferSnapshot, start: Point, end: Point) -
         let end = buffer.clip_offset(line_start + columns.end, Bias::Left);
         buffer.text_for_range(start..end).collect::<String>()
     };
+    trimmed_match_line(line_len, match_start..match_end, read_columns)
+}
 
+fn trimmed_match_line(
+    line_len: usize,
+    matched: Range<usize>,
+    read_columns: impl Fn(Range<usize>) -> String,
+) -> MatchLine {
+    let match_start = matched.start.min(line_len);
+    let match_end = matched.end.clamp(match_start, line_len);
     let before_window =
         read_columns(match_start.saturating_sub(MATCH_LINE_BEFORE_WINDOW_BYTES)..match_start);
     let before = before_window.trim_start();
@@ -1644,6 +2000,9 @@ impl Render for SearchPanel {
                 this.toggle_search_option(SearchOptions::INCLUDE_IGNORED, cx)
             }))
             .child(self.render_inputs(window, cx))
+            .when(self.can_search_chats(cx), |this| {
+                this.child(self.render_tabs(cx))
+            })
             .child(self.render_toolbar(cx))
             .child(self.render_results(cx))
     }
@@ -1796,12 +2155,16 @@ mod tests {
             let mut names = file_names(panel);
             names.sort();
             assert_eq!(names, vec!["one.rs", "three.rs", "two.rs"]);
-            assert_eq!(panel.match_count(), 7, "case-insensitive by default");
+            assert_eq!(
+                panel.match_count(ResultsTab::Files),
+                7,
+                "case-insensitive by default"
+            );
             assert_eq!(panel.entries.len(), 10);
         });
 
         panel.update_in(&mut cx, |panel, _, cx| {
-            panel.toggle_file(0, cx);
+            panel.toggle_entry(Entry::File(0), cx);
         });
         panel.read_with(&cx, |panel, _| {
             let collapsed_matches = panel.files[0].matches.len();
@@ -1818,6 +2181,118 @@ mod tests {
         panel.read_with(&cx, |panel, _| {
             assert!(panel.files.is_empty());
             assert!(panel.entries.is_empty());
+        });
+    }
+
+    #[derive(Default)]
+    struct OpenedChats {
+        opened: Vec<ChatLocation>,
+        cleared: usize,
+    }
+
+    impl gpui::Global for OpenedChats {}
+
+    fn set_chat_provider(cx: &mut App) {
+        cx.set_global(OpenedChats::default());
+        cx.set_global(ChatSearchProvider {
+            is_available: |_, _| true,
+            search: |_, query, _| {
+                let text = "Hello\r\n  import ONE\r\nfrom one";
+                let matches = query
+                    .search_str(text)
+                    .into_iter()
+                    .map(|range| crate::chat_search::ChatMatch {
+                        entry: 3,
+                        line: MatchLine::in_text(text, range.clone()),
+                        range,
+                    })
+                    .collect::<Vec<_>>();
+                Task::ready(ChatSearchResults {
+                    chats: vec![crate::chat_search::ChatResult {
+                        id: "chat".into(),
+                        title: "A chat".into(),
+                        icon: IconName::AgentClaude,
+                        matches,
+                    }],
+                    limit_reached: false,
+                })
+            },
+            open: |_, location, _, _, cx| {
+                cx.global_mut::<OpenedChats>().opened.push(location);
+                Task::ready(Ok(Box::new(|cx: &mut App| {
+                    cx.global_mut::<OpenedChats>().cleared += 1;
+                })))
+            },
+        });
+    }
+
+    #[gpui::test]
+    async fn test_agent_chats_have_their_own_tab(cx: &mut TestAppContext) {
+        let (_, _, panel, mut cx) = setup(cx).await;
+        cx.update(|_, cx| set_chat_provider(cx));
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel
+                .query_editor
+                .update(cx, |editor, cx| editor.set_text("ONE", window, cx));
+            panel.search(SearchMode::Manual, cx);
+        });
+        cx.run_until_parked();
+
+        let chat_entries = [
+            Entry::Chat(0),
+            Entry::ChatMatch { chat: 0, index: 0 },
+            Entry::ChatMatch { chat: 0, index: 1 },
+        ];
+        panel.update_in(&mut cx, |panel, window, cx| {
+            assert_eq!(panel.entries.len(), 10);
+            assert_eq!(panel.match_count(ResultsTab::Files), 7);
+            assert_eq!(panel.match_count(ResultsTab::Chats), 2);
+            panel.show_tab(ResultsTab::Chats, window, cx);
+            assert_eq!(panel.entries, chat_entries);
+            let line = &panel.chats.chats[0].matches[0].line;
+            assert_eq!(line.text, "import ONE");
+            assert_eq!(line.match_range, 7..10);
+
+            panel.selected_entry = Some(chat_entries[1]);
+            window.focus(&panel.focus_handle, cx);
+            panel.confirm(&Confirm, window, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let chats = cx.global::<OpenedChats>();
+            let location = ChatLocation {
+                chat_id: "chat".into(),
+                entry: 3,
+                range: 16..19,
+            };
+            assert_eq!(chats.opened, vec![location]);
+            assert_eq!(chats.cleared, 0);
+        });
+
+        panel.update_in(&mut cx, |panel, window, cx| {
+            panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx);
+            assert_eq!(panel.selected_entry, Some(Entry::Chat(0)));
+            panel.collapse_selected_entry(&CollapseSelectedEntry, window, cx);
+            assert_eq!(panel.entries, chat_entries[..1]);
+
+            panel.replace_all(&ReplaceAll, window, cx);
+            assert!(!panel.pending_replace_all, "chats are never replaced");
+            panel.toggle_filters(&ToggleFilters, window, cx);
+            assert_eq!(panel.tab, ResultsTab::Files);
+            panel
+                .included_files_editor
+                .update(cx, |editor, cx| editor.set_text("one.rs", window, cx));
+            panel.search(SearchMode::Manual, cx);
+        });
+        cx.run_until_parked();
+        panel.read_with(&cx, |panel, _| {
+            assert_eq!(file_names(panel), vec!["one.rs"]);
+            assert_eq!(panel.match_count(ResultsTab::Chats), 2);
+        });
+        cx.update(|_, cx| {
+            let cleared = cx.global::<OpenedChats>().cleared;
+            assert_eq!(cleared, 1, "a new search clears the highlights in the chat");
         });
     }
 
@@ -2171,7 +2646,7 @@ mod tests {
         );
         panel.read_with(&cx, |panel, _| {
             assert_eq!(
-                panel.match_count(),
+                panel.match_count(ResultsTab::Files),
                 0,
                 "replaced matches are gone after the refresh"
             );
@@ -2196,7 +2671,7 @@ mod tests {
         cx.run_until_parked();
 
         let search_id = panel.read_with(&cx, |panel, cx| {
-            assert_eq!(panel.match_count(), 4);
+            assert_eq!(panel.match_count(ResultsTab::Files), 4);
             panel.search.read(cx).search_id
         });
         let file_index = |panel: &SearchPanel, name: &str| {
@@ -2219,7 +2694,7 @@ mod tests {
         );
         panel.read_with(&cx, |panel, cx| {
             assert_eq!(panel.search.read(cx).search_id, search_id);
-            assert_eq!(panel.match_count(), 3);
+            assert_eq!(panel.match_count(ResultsTab::Files), 3);
             assert_eq!(panel.files[file_index(panel, "two.rs")].matches.len(), 1);
             assert_eq!(panel.entries.len(), 6);
         });
@@ -2240,7 +2715,7 @@ mod tests {
         );
         panel.read_with(&cx, |panel, cx| {
             assert_eq!(panel.search.read(cx).search_id, search_id);
-            assert_eq!(panel.match_count(), 2);
+            assert_eq!(panel.match_count(ResultsTab::Files), 2);
             let mut names = file_names(panel);
             names.sort();
             assert_eq!(names, vec!["one.rs", "two.rs"]);

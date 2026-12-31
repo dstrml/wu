@@ -438,6 +438,83 @@ enum SavedTranscript {
     },
 }
 
+#[derive(Deserialize)]
+struct SavedTexts {
+    entries: Vec<SavedText>,
+}
+
+/// Reads only the text of a saved entry, so searching a chat skips its tool output.
+#[derive(Deserialize)]
+struct SavedText {
+    #[serde(rename = "type")]
+    kind: SavedTextKind,
+    #[serde(default)]
+    text: String,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum SavedTextKind {
+    User,
+    Assistant,
+    Thinking,
+    #[serde(other)]
+    Other,
+}
+
+pub(crate) struct SearchableChat {
+    pub id: SharedString,
+    pub title: SharedString,
+    pub kind: AgentKind,
+    pub messages: ChatMessages,
+}
+
+pub(crate) enum ChatMessages {
+    Loaded(Vec<(usize, SharedString)>),
+    Saved(PathBuf),
+}
+
+impl ChatMessages {
+    pub fn load(self) -> Result<Vec<(usize, SharedString)>> {
+        let path = match self {
+            Self::Loaded(messages) => return Ok(messages),
+            Self::Saved(path) => path,
+        };
+        let json = match std::fs::read(&path) {
+            Ok(json) => json,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error).context("failed to read the chat transcript"),
+        };
+        let entries = if json.trim_ascii_start().starts_with(b"[") {
+            serde_json::from_slice::<Vec<SavedText>>(&json)
+        } else {
+            serde_json::from_slice::<SavedTexts>(&json).map(|saved| saved.entries)
+        }
+        .with_context(|| format!("failed to parse {}", path.display()))?;
+        Ok(entries
+            .into_iter()
+            .filter(|entry| entry.kind != SavedTextKind::Thinking || !entry.text.trim().is_empty())
+            .enumerate()
+            .filter(|(_, entry)| {
+                matches!(entry.kind, SavedTextKind::User | SavedTextKind::Assistant)
+            })
+            .map(|(index, entry)| (index, entry.text.into()))
+            .collect())
+    }
+}
+
+fn message_texts(entries: &[Entry], cx: &App) -> Vec<(usize, SharedString)> {
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| match entry {
+            Entry::User { text, .. } => Some((index, text.clone())),
+            Entry::Assistant { markdown, .. } => Some((index, markdown.read(cx).source().clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 #[derive(Serialize, Deserialize)]
 struct SavedPrompt {
     text: String,
@@ -3353,6 +3430,44 @@ impl AgentStore {
             }
             this.update(cx, |this, cx| this.open_session(&id, cx))?
                 .await
+        })
+    }
+
+    pub(crate) fn searchable_chats(
+        &self,
+        roots: Vec<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<SearchableChat>> {
+        let loaded = self.load_task.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(loaded) = loaded {
+                loaded.await;
+            }
+            this.read_with(cx, |this, cx| {
+                let mut sessions: Vec<_> = this
+                    .sessions
+                    .iter()
+                    .filter(|metadata| metadata.is_in(&roots))
+                    .collect();
+                sessions.sort_by_key(|metadata| std::cmp::Reverse(metadata.updated_at));
+                sessions
+                    .into_iter()
+                    .map(|metadata| SearchableChat {
+                        id: metadata.id.clone().into(),
+                        title: display_title(&metadata.title),
+                        kind: metadata.kind,
+                        messages: match this.loaded_session(&metadata.id) {
+                            Some(session) => {
+                                ChatMessages::Loaded(message_texts(session.read(cx).entries(), cx))
+                            }
+                            None => {
+                                ChatMessages::Saved(entries_path(&this.directory, &metadata.id))
+                            }
+                        },
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
         })
     }
 
@@ -6570,6 +6685,41 @@ done
         }))
         .expect("old list settings load");
         assert!(prefs.compact_rows);
+    }
+
+    #[gpui::test]
+    async fn searching_a_saved_chat_reads_the_same_messages_as_opening_it(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let entries = serde_json::json!([
+            {"type": "user", "text": "Fix the \"bug\"", "at": 1, "attachments": ["/a.png"]},
+            {"type": "thinking", "text": " "},
+            {"type": "thinking", "text": "Hmm"},
+            {"type": "tool", "id": "t1", "call": ToolCall::Exec { command: "ls".into() },
+             "status": "completed", "output": "text"},
+            {"type": "assistant", "text": "Fixed.\nDone.", "at": 2},
+            {"type": "notice", "text": "Stopped", "is_error": false},
+            {"type": "image", "path": "/b.png"},
+        ]);
+        let current = serde_json::json!({"entries": entries, "subagents": [], "queue": []});
+        let store = new_store(directory.path(), cx);
+        let languages = store.read_with(cx, |store, _| store.languages().clone());
+        for saved in [entries, current] {
+            let path = directory.path().join("saved.json");
+            let json = serde_json::to_vec(&saved).expect("json");
+            std::fs::write(&path, &json).expect("write the chat");
+            let (SavedTranscript::EntriesOnly(entries) | SavedTranscript::Current { entries, .. }) =
+                serde_json::from_slice(&json).expect("a chat that opens");
+            let opened = cx.update(|cx| {
+                let transcript = Transcript::load(entries, &languages, cx);
+                message_texts(&transcript.entries, cx)
+            });
+            assert_eq!(opened.len(), 2);
+            assert_eq!(ChatMessages::Saved(path).load().expect("messages"), opened);
+        }
+        let missing = ChatMessages::Saved(directory.path().join("missing.json"));
+        assert!(missing.load().expect("no messages").is_empty());
     }
 
     #[gpui::test]

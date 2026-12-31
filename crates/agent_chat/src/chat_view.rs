@@ -10,7 +10,7 @@ mod mermaid;
 mod outline;
 mod persistence;
 mod queue_panel;
-mod search;
+pub(crate) mod search;
 mod side_pane;
 mod todo_panel;
 
@@ -982,6 +982,11 @@ impl ChatView {
         if matches!(self.entries(cx).get(target), Some(Entry::User { .. })) {
             self.expanded_users.insert(target);
         }
+        self.flash_turn(turn, cx);
+        true
+    }
+
+    fn flash_turn(&mut self, turn: usize, cx: &mut Context<Self>) {
         self.revealed_turn = Some(turn);
         self._revealed_reset = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REVEALED_HIGHLIGHT).await;
@@ -992,7 +997,6 @@ impl ChatView {
             .ok();
         });
         cx.notify();
-        true
     }
 
     fn saved_text_at(&self, entry: usize, cx: &App) -> Option<String> {

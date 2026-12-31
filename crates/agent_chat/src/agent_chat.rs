@@ -1,6 +1,7 @@
 mod agent_chat_settings;
 mod agent_panel;
 mod chat_panel;
+mod chat_search;
 mod chat_style;
 mod chat_view;
 mod commit_message;
@@ -119,6 +120,7 @@ pub fn init(shell_env_loaded: Option<futures::channel::oneshot::Receiver<()>>, c
     });
     agent_panel::init(cx);
     chat_panel::init(cx);
+    chat_search::init(cx);
     watch_enabled(cx);
 }
 

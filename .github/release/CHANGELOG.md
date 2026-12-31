@@ -4,7 +4,8 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
-- Fix reversed Arabic text on Windows.
+- Search in agent chats from the search panel.
+- Fix Arabic text rendered in reverse on Windows.
 - Show the picker for Codex's async questions.
 - Add a setting to disable extension auto-updates.
 - Fix input method resetting on window switch on X11.

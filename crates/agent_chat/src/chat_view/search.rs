@@ -8,8 +8,8 @@ use workspace::searchable::{Direction, SearchOptions, SearchToken, SearchableIte
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatMatch {
-    entry: usize,
-    range: Range<usize>,
+    pub(crate) entry: usize,
+    pub(crate) range: Range<usize>,
 }
 
 impl ChatMatch {
@@ -23,6 +23,7 @@ pub(super) struct SearchState {
     matches: Vec<ChatMatch>,
     active: Option<usize>,
     highlighted: Vec<Entity<Markdown>>,
+    bar_visible: bool,
 }
 
 impl SearchState {
@@ -86,6 +87,61 @@ impl ChatView {
         }
     }
 
+    pub(crate) fn reveal_search_match(
+        &mut self,
+        target: ChatMatch,
+        query: Arc<SearchQuery>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        self.sync_transcript(cx);
+        let text = match self.entries(cx).get(target.entry) {
+            Some(Entry::User { text, .. }) => text.clone(),
+            Some(Entry::Assistant { markdown, .. }) => markdown.read(cx).source().clone(),
+            _ => return Task::ready(false),
+        };
+        if !query.search_str(&text).contains(&target.range) {
+            return Task::ready(false);
+        }
+        let matches = self.find_matches(query, window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let matches = matches.await;
+            this.update_in(cx, |this, window, cx| {
+                let Some(turn) = this.transcript.turn_for_entry(target.entry) else {
+                    return false;
+                };
+                let index = matches
+                    .iter()
+                    .position(|found| *found == target)
+                    .filter(|_| !this.search.bar_visible);
+                if let Some(index) = index {
+                    let token = SearchToken::default();
+                    this.update_matches(&matches, Some(index), token, window, cx);
+                    this.activate_match(index, &matches, token, window, cx);
+                } else if let Some(row) = this.transcript.row_for_entry(target.entry) {
+                    this.list.pause_following_tail();
+                    this.list.scroll_to(ListOffset {
+                        item_ix: row,
+                        offset_in_item: gpui::px(0.),
+                    });
+                }
+                this.flash_turn(turn, cx);
+                true
+            })
+            .unwrap_or(false)
+        })
+    }
+
+    pub(crate) fn clear_revealed_matches(&mut self, cx: &mut Context<Self>) {
+        if self.search.bar_visible {
+            return;
+        }
+        self.search.matches.clear();
+        self.search.active = None;
+        self.clear_search_highlights(cx);
+        cx.notify();
+    }
+
     fn top_visible_entry(&self) -> usize {
         let top = self
             .list
@@ -128,6 +184,7 @@ impl SearchableItem for ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.search.bar_visible = visible;
         if !visible {
             self.clear_matches(window, cx);
         }
@@ -397,7 +454,7 @@ mod tests {
         .expect("valid query");
         let found = chat
             .update_in(cx, |chat, window, cx| {
-                chat.find_matches(Arc::new(query), window, cx)
+                chat.find_matches(Arc::new(query.clone()), window, cx)
             })
             .await;
         assert_eq!(
@@ -471,7 +528,39 @@ mod tests {
             "jumping to a match stops following new output"
         );
 
+        let query = Arc::new(query);
+        let reveal = |target: ChatMatch, cx: &mut VisualTestContext| {
+            chat.update_in(cx, |chat, window, cx| {
+                chat.reveal_search_match(target, query.clone(), window, cx)
+            })
+        };
         chat.update_in(cx, |chat, window, cx| chat.clear_matches(window, cx));
+        assert!(reveal(found[1].clone(), cx).await);
+        draw(cx);
+        draw(cx);
+        assert!(is_painted(message_entry, cx));
+        assert_eq!(chat.read_with(cx, |chat, _| chat.search.active), Some(1));
+        let changed = ChatMatch {
+            entry: message_entry,
+            range: 0..6,
+        };
+        assert!(!reveal(changed, cx).await, "the match is gone");
+
+        chat.update_in(cx, |chat, window, cx| {
+            chat.search_bar_visibility_changed(true, window, cx);
+            chat.update_matches(&found[..1], Some(0), SearchToken::default(), window, cx);
+        });
+        assert!(reveal(found[1].clone(), cx).await);
+        chat.update(cx, |chat, cx| chat.clear_revealed_matches(cx));
+        assert_eq!(
+            chat.read_with(cx, |chat, _| chat.search.matches.clone()),
+            found[..1],
+            "an open find bar keeps its matches"
+        );
+
+        chat.update_in(cx, |chat, window, cx| {
+            chat.search_bar_visibility_changed(false, window, cx)
+        });
         assert!(
             reply_markdown.read_with(cx, |markdown, _| markdown.search_highlights().is_empty())
         );

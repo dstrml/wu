@@ -11,7 +11,7 @@ use gpui::{AnyElement, Context, SharedString, Window, div, px};
 use i18n::t;
 use time::OffsetDateTime;
 use ui::{IconName, Tooltip, prelude::*};
-use workspace::{Toast, notifications::NotificationId};
+use workspace::{Toast, Workspace, notifications::NotificationId};
 
 const PREVIEW_LINES: usize = 3;
 const PREVIEW_CHARS: usize = 240;
@@ -30,6 +30,17 @@ fn preview(text: &str) -> String {
         preview.push_str(word);
     }
     preview
+}
+
+pub(crate) fn show_missing_message(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
+    workspace.show_toast(
+        Toast::new(
+            NotificationId::unique::<SavedMessage>(),
+            t!("This message is no longer in its chat.").to_string(),
+        )
+        .autohide(),
+        cx,
+    );
 }
 
 impl AgentPanel {
@@ -54,14 +65,7 @@ impl AgentPanel {
                     })
                 });
                 if !found {
-                    workspace.show_toast(
-                        Toast::new(
-                            NotificationId::unique::<SavedMessage>(),
-                            t!("This message is no longer in its chat.").to_string(),
-                        )
-                        .autohide(),
-                        cx,
-                    );
+                    show_missing_message(workspace, cx);
                 }
             })
         })

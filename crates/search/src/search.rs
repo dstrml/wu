@@ -18,6 +18,7 @@ use crate::project_search::ProjectSearchBar;
 use crate::search_panel::SearchPanel;
 
 pub mod buffer_search;
+pub mod chat_search;
 pub mod project_search;
 pub(crate) mod search_bar;
 pub mod search_panel;
