@@ -3,6 +3,7 @@ use anyhow::Result;
 use gpui::{AppContext as _, AsyncApp, Context, PromptButton, PromptLevel, Window, actions};
 use i18n::t;
 use release_channel::ReleaseChannel;
+use std::ffi::OsStr;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use util::ResultExt;
@@ -21,6 +22,24 @@ actions!(
 const CANT_INSTALL_DOCS_URL: &str =
     "https://github.com/dstrml/wu/blob/main/docs/INSTALL.md#command-line";
 
+fn user_bin_dir(path_variable: &OsStr, home_dir: &Path) -> Option<PathBuf> {
+    let user_dirs = [home_dir.join(".local/bin"), home_dir.join("bin")];
+    std::env::split_paths(path_variable).find(|dir| user_dirs.contains(dir))
+}
+
+async fn link_in_user_dir(cli_path: &Path, bin_dir: &Path) -> Result<PathBuf> {
+    let link_path = bin_dir.join("wu");
+    if let Ok(target) = smol::fs::read_link(&link_path).await {
+        if target == cli_path {
+            return Ok(link_path);
+        }
+        smol::fs::remove_file(&link_path).await?;
+    }
+    smol::fs::create_dir_all(bin_dir).await?;
+    smol::fs::unix::symlink(cli_path, &link_path).await?;
+    Ok(link_path)
+}
+
 /// Attempts to install the CLI symlink. Returns the installed path on success,
 /// or `None` if the user dismissed the macOS administrator authentication
 /// prompt. Returns an error if the install could not be completed, most
@@ -33,6 +52,14 @@ async fn install_script(cx: &AsyncApp) -> Result<Option<PathBuf>> {
     // Don't re-create symlink if it points to the same CLI binary.
     if smol::fs::read_link(link_path).await.ok().as_ref() == Some(&cli_path) {
         return Ok(Some(link_path.into()));
+    }
+
+    if smol::fs::symlink_metadata(link_path).await.is_err()
+        && let Some(user_bin_dir) = std::env::var_os("PATH")
+            .and_then(|path_variable| user_bin_dir(&path_variable, util::paths::home_dir()))
+        && let Some(user_link_path) = link_in_user_dir(&cli_path, &user_bin_dir).await.log_err()
+    {
+        return Ok(Some(user_link_path));
     }
 
     // If the symlink is not there or is outdated, first try replacing it
@@ -144,4 +171,50 @@ pub fn install_cli_binary(window: &mut Window, cx: &mut Context<Workspace>) {
         Ok(())
     })
     .detach_and_prompt_err(&t!("Cannot install the Wu CLI"), window, cx, |_, _, _| None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_bin_dir_must_be_on_the_path() {
+        let home = Path::new("/Users/me");
+        let find = |path: &str| user_bin_dir(OsStr::new(path), home);
+
+        assert_eq!(find("/usr/local/bin:/usr/bin:/Users/other/bin"), None);
+        assert_eq!(
+            find("/usr/bin:/Users/me/.local/bin/"),
+            Some(home.join(".local/bin"))
+        );
+        assert_eq!(
+            find("/Users/me/bin:/Users/me/.local/bin"),
+            Some(home.join("bin"))
+        );
+    }
+
+    #[test]
+    fn linking_replaces_old_links_but_not_files() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let bin_dir = root.path().join(".local/bin");
+        let link_path = bin_dir.join("wu");
+
+        smol::block_on(async {
+            for cli_path in ["/old/cli", "/new/cli", "/new/cli"] {
+                let linked = link_in_user_dir(Path::new(cli_path), &bin_dir).await?;
+                assert_eq!(linked, link_path);
+                assert_eq!(std::fs::read_link(&link_path)?, Path::new(cli_path));
+            }
+
+            std::fs::remove_file(&link_path)?;
+            std::fs::write(&link_path, "my script")?;
+            assert!(
+                link_in_user_dir(Path::new("/new/cli"), &bin_dir)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_to_string(&link_path)?, "my script");
+            Ok(())
+        })
+    }
 }

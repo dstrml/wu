@@ -4,6 +4,7 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Install the CLI in user scope when possible.
 - Search in agent chats from the search panel.
 - Fix Arabic text rendered in reverse on Windows.
 - Show the picker for Codex's async questions.

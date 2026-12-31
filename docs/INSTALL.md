@@ -21,7 +21,7 @@ All releases are available [here](https://github.com/dstrml/wu/releases/latest).
 
 #### Command line
 
-To open files and folders from Terminal with `wu`, choose **Wu → Install CLI** from the menu bar. It adds `wu` to `/usr/local/bin` and may ask for your password.
+To open files and folders from Terminal with `wu`, choose **Wu → Install CLI** from the menu bar. If `~/.local/bin` or `~/bin` is in your `PATH`, it adds `wu` there. Otherwise it adds `wu` to `/usr/local/bin` and may ask for your password.
 
 If that fails, for example because your account isn't an admin, add it yourself without a password:
 
