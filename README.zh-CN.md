@@ -18,7 +18,7 @@ Wu 是一款用 Rust 编写的快速原生代码编辑器，界面简洁现代�
 - 🍃 **轻量。** 占用的内存比 VS Code 和 Zed 都少。查看[测试结果](https://github.com/dstrml/wu/blob/main/docs/memory-benchmark.md)。
 - 👾 **内置编程智能体。** 直接支持 Claude Code、Codex、OpenCode 和 Antigravity。
 - ✨ **默认就好看。** 外观简洁现代，用起来也顺手。
-- 🤫 **完全私密。** 无需账号，没有遥测。Wu 从不把你的使用数据发送到任何地方。
+- 🤫 **完全私密。** 无需账号，没有遥测。Wu 从不把你的使用数据发送到任何地方。请看[隐私政策](https://github.com/dstrml/wu/blob/main/PRIVACY.md)。
 
 ## 下载
 

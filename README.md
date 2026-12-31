@@ -18,7 +18,7 @@ Wu is a fast, native code editor written in Rust, with a clean, modern design an
 - 🍃 **Lightweight.** Lower memory footprint than VS Code and Zed. See [benchmarks](https://github.com/dstrml/wu/blob/main/docs/memory-benchmark.md).
 - 👾 **Coding agents included.** Built-in support for Claude Code, Codex, OpenCode, and Antigravity.
 - ✨ **Beautiful by default.** Clean, modern look with a delightful UX.
-- 🤫 **Completely private.** No account or telemetry. Wu never sends your usage data anywhere.
+- 🤫 **Completely private.** No account or telemetry. Wu never sends your usage data anywhere. See the [privacy policy](https://github.com/dstrml/wu/blob/main/PRIVACY.md).
 
 ## Download
 
