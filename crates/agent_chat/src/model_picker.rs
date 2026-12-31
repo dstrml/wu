@@ -75,7 +75,7 @@ pub(crate) fn agent_icon_name(kind: AgentKind) -> IconName {
     }
 }
 
-fn brand_tint(kind: AgentKind) -> Option<Hsla> {
+pub(crate) fn brand_tint(kind: AgentKind) -> Option<Hsla> {
     match kind {
         AgentKind::Claude => Some(rgb(CLAUDE_BRAND).into()),
         AgentKind::Codex | AgentKind::Opencode | AgentKind::Antigravity => None,

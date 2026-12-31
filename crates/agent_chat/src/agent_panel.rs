@@ -3,6 +3,7 @@ use crate::{
     NewCodexChat, NewOpencodeChat, ToggleFocus,
     chat_style::{accent, ink, selected_row, text_faint, ui, wash, working_animation},
     chat_view::ChatView,
+    model_picker::{agent_icon_name, brand_tint},
     session::{AgentSession, AgentStore, ChatListPrefs, ChatOutcome, SessionSummary},
 };
 use anyhow::Result;
@@ -27,7 +28,10 @@ use std::{
     time::Duration,
 };
 use time::OffsetDateTime;
-use ui::{Clickable, ContextMenu, IconName, PopoverMenu, Toggleable, Tooltip, prelude::*};
+use ui::{
+    Clickable, ContextMenu, ContextMenuEntry, IconName, PopoverMenu, Toggleable, Tooltip,
+    prelude::*,
+};
 use util::ResultExt as _;
 use workspace::{
     SaveIntent, SplitDirection, Toast, Workspace,
@@ -559,16 +563,20 @@ impl AgentPanel {
                 Some(ContextMenu::build(window, cx, move |menu, _, _| {
                     let menu = agents.into_iter().fold(menu, |menu, kind| {
                         let workspace = workspace.clone();
-                        menu.entry(
-                            kind.label(),
-                            Some(new_chat_action(kind)),
-                            move |window, cx| {
-                                workspace
-                                    .update(cx, |workspace, cx| {
-                                        new_chat(workspace, kind, window, cx)
-                                    })
-                                    .log_err();
-                            },
+                        menu.item(
+                            ContextMenuEntry::new(kind.label())
+                                .icon(agent_icon_name(kind))
+                                .when_some(brand_tint(kind), |entry, tint| {
+                                    entry.icon_color(Color::Custom(tint))
+                                })
+                                .action(new_chat_action(kind))
+                                .handler(move |window, cx| {
+                                    workspace
+                                        .update(cx, |workspace, cx| {
+                                            new_chat(workspace, kind, window, cx)
+                                        })
+                                        .log_err();
+                                }),
                         )
                     });
                     menu.separator().entry(
