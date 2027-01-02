@@ -461,7 +461,7 @@ derive_more = { version = "2.1.1", features = [
 ] }
 dialoguer = { version = "0.12", default-features = false }
 dirs = "6.0"
-documented = "0.10"
+documented = { version = "0.10", default-features = false }
 dotenvy = "0.15.0"
 dunce = "1.0"
 ec4rs = { version = "1.2", features = ["allow-empty-values"] }
@@ -666,7 +666,7 @@ strum = { version = "0.28", features = ["derive"] }
 swash = "0.2.6"
 syn = { version = "2.0.101", features = ["full", "extra-traits", "visit-mut"] }
 sys-locale = "0.3.1"
-sysinfo = "0.37.0"
+sysinfo = { version = "0.37.0", default-features = false, features = ["system"] }
 take-until = "0.2.0"
 tempfile = "3.20.0"
 thiserror = "2.0.12"
@@ -740,8 +740,8 @@ wasmtime = { version = "48.0.7", default-features = false, features = [
 ] }
 wasm-bindgen = "0.2.120"
 wasm-bindgen-futures = "0.4"
-wasmtime-wasi = "48.0.7"
-wax = "0.7"
+wasmtime-wasi = { version = "48.0.7", default-features = false, features = ["p2"] }
+wax = { version = "0.7", default-features = false }
 web-time = "1.1.0"
 webpki-roots = "1.0.10"
 webrtc-sys = "0.3.23"
