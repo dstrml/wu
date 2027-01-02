@@ -1,11 +1,13 @@
 {
   "Add Bookmark": "添加书签",
+  "Add to Agent Chat": "添加到智能体对话",
   "Bookmarks": "书签",
   "Cancel": "取消",
   "Class": "类",
   "Clear Run Status": "清除运行状态",
   "Close Git Blame": "关闭 Git 逐行追溯",
   "Color": "颜色",
+  "Comment for Agent…": "给智能体写评论…",
   "Condition when a breakpoint is hit. Expressions within {} are interpolated.": "命中断点时的条件。{} 中的表达式会被求值。",
   "Confirm": "确认",
   "Constant": "常量",

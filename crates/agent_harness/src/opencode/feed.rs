@@ -510,6 +510,20 @@ pub(super) fn cap_text(text: &str, cap: usize) -> String {
     format!("{}…", &text[..end])
 }
 
+fn patched_paths(patch: &str) -> Vec<String> {
+    const MARKERS: [&str; 4] = [
+        "*** Add File: ",
+        "*** Update File: ",
+        "*** Delete File: ",
+        "*** Move to: ",
+    ];
+    patch
+        .lines()
+        .filter_map(|line| MARKERS.iter().find_map(|marker| line.strip_prefix(marker)))
+        .map(|path| path.trim().to_string())
+        .collect()
+}
+
 pub(super) fn tool_call(name: &str, input: &Value) -> ToolCall {
     let field = |keys: &[&str]| {
         keys.iter()
@@ -535,7 +549,12 @@ pub(super) fn tool_call(name: &str, input: &Value) -> ToolCall {
             old_string: field(&["oldString", "old_string"]),
             new_string: field(&["newString", "new_string"]),
         },
-        "patch" | "apply_patch" => ToolCall::ApplyPatch { path: path() },
+        "patch" | "apply_patch" => ToolCall::ApplyPatch {
+            path: path(),
+            paths: field(&["patchText", "patch"])
+                .map(|patch| patched_paths(&patch))
+                .unwrap_or_default(),
+        },
         "grep" => ToolCall::Search {
             pattern: field(&["pattern"]).unwrap_or_default(),
             path: field(&["path", "include"]),

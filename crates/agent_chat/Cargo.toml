@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 agent_harness.workspace = true
 anyhow.workspace = true
+buffer_diff.workspace = true
 chrono.workspace = true
 collections.workspace = true
 command_palette_hooks.workspace = true
@@ -25,6 +26,7 @@ editor.workspace = true
 file_icons.workspace = true
 fs.workspace = true
 futures.workspace = true
+git_ui_core.workspace = true
 fuzzy_nucleo.workspace = true
 gpui.workspace = true
 gpui_tokio.workspace = true
@@ -35,6 +37,7 @@ language.workspace = true
 log.workspace = true
 markdown.workspace = true
 menu.workspace = true
+multi_buffer.workspace = true
 mermaid_render.workspace = true
 paths.workspace = true
 picker.workspace = true
@@ -55,12 +58,14 @@ util.workspace = true
 usvg.workspace = true
 uuid.workspace = true
 workspace.workspace = true
+wu_actions.workspace = true
 
 [dev-dependencies]
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
+remote_connection = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 tempfile.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

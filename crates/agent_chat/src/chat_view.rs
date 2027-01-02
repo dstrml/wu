@@ -1,5 +1,7 @@
 mod attachments;
 mod background_tasks;
+mod changes;
+pub(crate) mod code_references;
 mod completion;
 mod composer;
 mod dictation;
@@ -13,6 +15,7 @@ mod queue_panel;
 pub(crate) mod search;
 mod side_pane;
 mod todo_panel;
+mod worktree_bar;
 
 use crate::{
     AgentChatSettings, MoveChatToPanel, MoveChatToTab, RenameChat, Send, Stop, SubmitAnswer,
@@ -177,6 +180,7 @@ pub struct ChatView {
     expanded_rows: HashSet<String>,
     group_overrides: HashMap<String, bool>,
     expanded_users: HashSet<usize>,
+    expanded_changes: HashSet<String>,
     expanded_errors: HashSet<usize>,
     expanded_questions: HashSet<String>,
     user_markdown: HashMap<usize, Entity<Markdown>>,
@@ -189,6 +193,7 @@ pub struct ChatView {
     command_menu: Option<completion::CompletionMenu>,
     mention_results: Vec<completion::MentionItem>,
     _mention_search: Task<()>,
+    pending_comments: Vec<code_references::PendingComment>,
     composer_skills: Vec<agent_harness::SkillRef>,
     attachments: Vec<std::path::PathBuf>,
     lightbox: Option<image_viewer::Lightbox>,
@@ -309,6 +314,7 @@ impl ChatView {
             cx.subscribe(&composer, |this, _, event: &EditorEvent, cx| match event {
                 EditorEvent::BufferEdited => {
                     this.update_command_menu(cx);
+                    this.drop_sent_comments(cx);
                     cx.notify();
                 }
                 EditorEvent::SelectionsChanged { .. } => this.update_command_menu(cx),
@@ -317,6 +323,7 @@ impl ChatView {
             cx.on_release(|this, cx| {
                 this.clear_search_highlights(cx);
                 this.release_diagram_images(cx);
+                this.drop_all_comments(cx);
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_active = window.is_window_active();
@@ -370,6 +377,7 @@ impl ChatView {
             expanded_rows: HashSet::default(),
             group_overrides: HashMap::default(),
             expanded_users: HashSet::default(),
+            expanded_changes: HashSet::default(),
             expanded_errors: HashSet::default(),
             expanded_questions: HashSet::default(),
             user_markdown: HashMap::default(),
@@ -382,6 +390,7 @@ impl ChatView {
             command_menu: None,
             mention_results: Vec::new(),
             _mention_search: Task::ready(()),
+            pending_comments: Vec::new(),
             composer_skills: Vec::new(),
             attachments: Vec::new(),
             lightbox: None,
@@ -1619,6 +1628,7 @@ impl ChatView {
             RowKind::Notice(index) => self.render_notice(index, cx),
             RowKind::Errors { start, end } => self.render_errors(start..end, cx),
             RowKind::Image(index) => self.render_generated_image(index, cx),
+            RowKind::Changes(index) => self.render_changes(index, cx),
             RowKind::Actions => self.render_turn_actions(row.turn, &turn, cx),
             RowKind::Working => self.render_working_trailer(cx),
             RowKind::Retry(index) => self.render_retry(index, cx),
@@ -3084,6 +3094,7 @@ impl ChatView {
                                 .child(div().min_w_0().truncate().child(project_name)),
                         ),
                     )
+                    .children(self.render_worktree_bar(cx))
                     .child(self.render_pill(COMPOSER_RADIUS, window, cx))
                     .child(
                         h_flex()
@@ -3661,6 +3672,7 @@ enum RowKind {
     Notice(usize),
     Errors { start: usize, end: usize },
     Image(usize),
+    Changes(usize),
     Actions,
     Working,
     Retry(usize),
@@ -3673,7 +3685,8 @@ impl RowKind {
             RowKind::Message(_)
             | RowKind::Notice(_)
             | RowKind::Errors { .. }
-            | RowKind::Image(_) => Some(TranscriptRow::Other),
+            | RowKind::Image(_)
+            | RowKind::Changes(_) => Some(TranscriptRow::Other),
             RowKind::User(_) | RowKind::Actions | RowKind::Working | RowKind::Retry(_) => None,
         }
     }
@@ -3686,6 +3699,7 @@ impl RowKind {
             RowKind::Notice(entry) => Some(("agent-row-notice", entry).into()),
             RowKind::Errors { start, .. } => Some(("agent-row-errors", start).into()),
             RowKind::Image(entry) => Some(("agent-row-image", entry).into()),
+            RowKind::Changes(entry) => Some(("agent-row-changes", entry).into()),
             RowKind::Actions => Some(("agent-row-actions", turn).into()),
             RowKind::Working => Some(("agent-row-working", turn).into()),
             RowKind::User(_) | RowKind::Retry(_) => None,
@@ -3719,7 +3733,8 @@ impl Row {
             RowKind::User(entry)
             | RowKind::Message(entry)
             | RowKind::Notice(entry)
-            | RowKind::Image(entry) => entry,
+            | RowKind::Image(entry)
+            | RowKind::Changes(entry) => entry,
             RowKind::ToolGroup { start, .. } | RowKind::Errors { start, .. } => start,
             RowKind::Worked => turn.items.start,
             RowKind::Actions | RowKind::Working | RowKind::Retry(_) => turn.items.end,
@@ -3762,6 +3777,11 @@ fn push_turn_rows(
         Some(reply) if !expanded => reply..turn.items.end,
         _ => turn.items.clone(),
     };
+    for index in turn.items.start..shown.start {
+        if let Some(Entry::Changes(_)) = entries.get(index) {
+            push(RowKind::Changes(index));
+        }
+    }
     let mut group: Option<(usize, bool)> = None;
     let mut errors: Option<usize> = None;
     for index in shown.start..shown.end.min(entries.len()) {
@@ -3795,6 +3815,7 @@ fn push_turn_rows(
             }
             Entry::Notice { .. } => push(RowKind::Notice(index)),
             Entry::Image { .. } => push(RowKind::Image(index)),
+            Entry::Changes(_) => push(RowKind::Changes(index)),
             Entry::User { .. } => {}
         }
     }
@@ -3837,6 +3858,7 @@ enum EntryStamp {
     Tool { id: u64, spawns_subagent: bool },
     Notice { length: usize, is_error: bool },
     Image(u64),
+    Changes(u64),
 }
 
 impl EntryStamp {
@@ -3857,6 +3879,7 @@ impl EntryStamp {
                 is_error: *is_error,
             },
             Entry::Image { path } => EntryStamp::Image(gpui::hash(path)),
+            Entry::Changes(changes) => EntryStamp::Changes(gpui::hash(&changes.id)),
         }
     }
 }
@@ -4257,6 +4280,7 @@ impl Render for ChatView {
                         .child(self.render_status_strip(cx))
                         .children(self.render_todo_panel(cx))
                         .children(self.render_queue_panel(cx))
+                        .children(self.render_worktree_bar(cx))
                         .child(composer_area)
                         .child(div().pt(px(8.)).child(self.render_footer(cx))),
                 ),

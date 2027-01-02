@@ -309,6 +309,20 @@ pub struct OpenWorktreeInNewWindow {
     pub path: PathBuf,
 }
 
+pub mod agent_chat {
+    use gpui::actions;
+
+    actions!(
+        agent_chat,
+        [
+            /// Adds the selected code to an agent chat.
+            AddSelectionToChat,
+            /// Writes a comment on the selected code for the agent.
+            CommentForAgent,
+        ]
+    );
+}
+
 pub mod git {
     use gpui::actions;
 

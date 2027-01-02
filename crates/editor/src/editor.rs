@@ -885,6 +885,12 @@ struct GutterHoverButton {
     is_active: bool,
 }
 
+pub struct LineCommentHandler(
+    pub Rc<dyn Fn(&mut Editor, Anchor, &mut Window, &mut Context<Editor>)>,
+);
+
+impl Global for LineCommentHandler {}
+
 enum CodeActionsForSelection {
     None,
     Fetching(Shared<Task<Option<ActionFetchReady>>>),
@@ -4545,6 +4551,38 @@ impl Editor {
             })
     }
 
+    fn offers_line_comments(&self, cx: &App) -> bool {
+        cx.has_global::<LineCommentHandler>()
+            && self.mode.is_full()
+            && self.buffer.read(cx).all_diff_hunks_expanded()
+    }
+
+    fn render_line_comment_button(
+        &self,
+        position: Anchor,
+        row: DisplayRow,
+        cx: &mut Context<Self>,
+    ) -> IconButton {
+        IconButton::new(("line_comment_button", row.0 as usize), IconName::Plus)
+            .icon_size(IconSize::XSmall)
+            .size(ui::ButtonSize::None)
+            .icon_color(Color::Accent)
+            .style(ButtonStyle::Transparent)
+            .tooltip(Tooltip::text(t!("Comment for Agent…")))
+            .on_click(cx.listener(move |editor, _: &ClickEvent, window, cx| {
+                let Some(handler) = cx
+                    .try_global::<LineCommentHandler>()
+                    .map(|handler| handler.0.clone())
+                else {
+                    return;
+                };
+                handler(editor, position, window, cx);
+            }))
+            .on_right_click(cx.listener(move |editor, event: &ClickEvent, window, cx| {
+                editor.set_gutter_context_menu(row, Some(position), event.position(), window, cx);
+            }))
+    }
+
     fn render_gutter_hover_button(
         &self,
         position: Anchor,
@@ -4552,6 +4590,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> IconButton {
+        if self.offers_line_comments(cx) {
+            return self.render_line_comment_button(position, row, cx);
+        }
         let gutter_settings = EditorSettings::get_global(cx).gutter;
         let show_bookmarks = self.show_bookmarks.unwrap_or(gutter_settings.bookmarks);
         let show_breakpoints = self.show_breakpoints.unwrap_or(gutter_settings.breakpoints);

@@ -9425,7 +9425,9 @@ impl Element for EditorElement {
                         && !breakpoint_rows.contains_key(&row)
                         && !run_indicator_rows.contains(&row)
                         && !bookmark_rows.contains(&row)
-                        && (show_bookmarks || show_breakpoints)
+                        && (show_bookmarks
+                            || show_breakpoints
+                            || self.editor.read(cx).offers_line_comments(cx))
                     {
                         let position = snapshot
                             .display_point_to_anchor(DisplayPoint::new(row, 0), Bias::Right);

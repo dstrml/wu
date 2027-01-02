@@ -155,6 +155,7 @@ version = "0.1.0"
 dependencies = [
  "agent_harness",
  "anyhow",
+ "buffer_diff",
  "chrono",
  "collections",
  "command_palette_hooks",
@@ -166,6 +167,7 @@ dependencies = [
  "fs",
  "futures",
  "fuzzy_nucleo",
+ "git_ui_core",
  "gpui",
  "gpui_tokio",
  "http_client",
@@ -176,9 +178,11 @@ dependencies = [
  "markdown",
  "menu",
  "mermaid_render",
+ "multi_buffer",
  "paths",
  "picker",
  "project",
+ "remote_connection",
  "resvg",
  "search",
  "serde",
@@ -196,6 +200,7 @@ dependencies = [
  "util",
  "uuid",
  "workspace",
+ "wu_actions",
 ]
 
 [[package]]

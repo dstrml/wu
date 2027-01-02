@@ -180,7 +180,23 @@ pub(crate) fn open_chat(
     open_chat_in(workspace, session, false, window, cx)
 }
 
-fn open_chat_in(
+pub(crate) fn new_chat_kind(
+    store: &Entity<AgentStore>,
+    roots: &[PathBuf],
+    cx: &App,
+) -> Option<AgentKind> {
+    let agents = AgentChatSettings::get_global(cx).agents();
+    store
+        .read(cx)
+        .sessions_in(roots, cx)
+        .into_iter()
+        .filter(|session| agents.contains(&session.kind))
+        .max_by_key(|session| session.updated_at)
+        .map(|session| session.kind)
+        .or_else(|| agents.first().copied())
+}
+
+pub(crate) fn open_chat_in(
     workspace: &mut Workspace,
     session: Entity<AgentSession>,
     split: bool,
@@ -579,7 +595,9 @@ impl AgentPanel {
                                 }),
                         )
                     });
-                    menu.separator().entry(
+                    let menu =
+                        crate::worktree_chat::worktree_submenu(menu.separator(), workspace.clone());
+                    menu.entry(
                         t!("Continue Saved Chat…"),
                         Some(ContinueSavedChat.boxed_clone()),
                         move |window, cx| {

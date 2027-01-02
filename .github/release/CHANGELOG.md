@@ -4,6 +4,11 @@ All notable user-facing changes to Wu are listed here, newest first.
 
 ## Unreleased
 
+- Start an agent chat in its own Git worktree, then merge it.
+- Comment on a diff to tell the agent what to change.
+- List, review and undo the files an agent changed.
+- Right-click code to add it to an agent chat.
+
 ## 1.9.0 - 2026-12-31
 
 - Install the CLI in user scope when possible.

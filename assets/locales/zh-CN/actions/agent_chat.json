@@ -3,6 +3,14 @@
     "name": "接受命令",
     "description": "选择斜杠命令菜单中高亮显示的命令。"
   },
+  "agent_chat::AddSelectionToChat": {
+    "name": "将所选内容添加到对话",
+    "description": "将所选代码添加到智能体对话。"
+  },
+  "agent_chat::CommentForAgent": {
+    "name": "给智能体写评论",
+    "description": "针对所选代码给智能体写评论。"
+  },
   "agent_chat::ContinueSavedChat": {
     "name": "继续已保存的对话",
     "description": "继续在 Claude Code、Codex、OpenCode 或 Antigravity 中开始的对话。"
@@ -34,6 +42,10 @@
   "agent_chat::NewOpencodeChat": {
     "name": "新建 OpenCode 对话",
     "description": "开始新的 OpenCode 对话。"
+  },
+  "agent_chat::NewWorktreeChat": {
+    "name": "新建工作树对话",
+    "description": "在单独的 Git 工作树中新建对话。"
   },
   "agent_chat::RenameChat": {
     "name": "重命名对话",

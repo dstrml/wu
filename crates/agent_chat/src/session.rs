@@ -25,7 +25,11 @@ use std::{
 };
 use util::ResultExt as _;
 
-use crate::{AgentChatSettings, AgentKind};
+use crate::{
+    AgentChatSettings, AgentKind,
+    turn_changes::{self, Direction, SnapshotTask, Snapshots, TurnChanges},
+    worktree_chat::ChatWorktree,
+};
 
 const FIRST_MESSAGE_TITLE_CHARS: usize = 20;
 const AGENT_TITLE_CHARS: usize = 60;
@@ -261,6 +265,10 @@ pub struct SessionMetadata {
     /// The agent's id for a message taken back to edit, forgotten by the agent on the next run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dropped_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reverted_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<ChatWorktree>,
 }
 
 impl SessionMetadata {
@@ -286,7 +294,27 @@ impl SessionMetadata {
             project_root: None,
             branch: None,
             dropped_prompt: None,
+            reverted_files: Vec::new(),
+            worktree: None,
         }
+    }
+
+    fn leave_worktree(&mut self, worktree: &ChatWorktree) {
+        let folder = self
+            .cwd
+            .strip_prefix(&worktree.path)
+            .unwrap_or(Path::new(""));
+        self.cwd = if folder.as_os_str().is_empty() {
+            worktree.base_path.clone()
+        } else {
+            worktree.base_path.join(folder)
+        };
+        self.native_session_id = None;
+        self.fork_source = None;
+        self.dropped_prompt = None;
+        self.project_root = None;
+        self.branch = None;
+        self.worktree = None;
     }
 
     pub fn project_root(&self) -> &Path {
@@ -383,6 +411,7 @@ pub enum Entry {
     Tool(ToolEntry),
     Notice { text: SharedString, is_error: bool },
     Image { path: PathBuf },
+    Changes(TurnChanges),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -423,6 +452,7 @@ enum SerializedEntry {
     Image {
         path: PathBuf,
     },
+    Changes(TurnChanges),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -588,6 +618,9 @@ enum EntryFingerprint {
     Image {
         path: TextIdentity,
     },
+    Changes {
+        id: TextIdentity,
+    },
 }
 
 impl EntryFingerprint {
@@ -636,6 +669,9 @@ impl EntryFingerprint {
                     path: (bytes.as_ptr() as usize, bytes.len()),
                 }
             }
+            Entry::Changes(changes) => Self::Changes {
+                id: text_identity(&changes.id),
+            },
         }
     }
 }
@@ -717,6 +753,11 @@ impl Transcript {
         self.entries.truncate(index);
         self.forget_encoded_from(index);
         self.text_block_open = false;
+    }
+
+    fn insert(&mut self, index: usize, entry: Entry) {
+        self.forget_encoded_from(index);
+        self.entries.insert(index, entry);
     }
 
     fn remove(&mut self, range: RangeInclusive<usize>) {
@@ -937,6 +978,7 @@ fn serialized_entry(entry: &Entry, cx: &App) -> SerializedEntry {
             is_error: *is_error,
         },
         Entry::Image { path } => SerializedEntry::Image { path: path.clone() },
+        Entry::Changes(changes) => SerializedEntry::Changes(changes.clone()),
     }
 }
 
@@ -1012,6 +1054,7 @@ fn deserialize_entry(
             is_error,
         },
         SerializedEntry::Image { path } => Entry::Image { path },
+        SerializedEntry::Changes(changes) => Entry::Changes(changes),
     }
 }
 
@@ -1138,6 +1181,21 @@ struct ListedState {
     working: bool,
     needs_input: bool,
     deleted: bool,
+    listing_changes: bool,
+}
+
+struct TurnWatch {
+    log_id: u64,
+    before: SnapshotTask,
+    changes_files: bool,
+    /// The agent changed files before the first snapshot was done, so there is nothing to compare with.
+    missed_start: bool,
+}
+
+struct PendingChanges {
+    id: String,
+    index: usize,
+    _compare: Task<()>,
 }
 
 struct ActiveRun {
@@ -1217,6 +1275,14 @@ pub struct AgentSession {
     pending_entries_save: Option<PendingSave>,
     unfinished_writes: Arc<()>,
     active_at: Instant,
+    snapshots: Option<Snapshots>,
+    turn_watch: Option<TurnWatch>,
+    last_snapshot: Option<SnapshotTask>,
+    pending_changes: Vec<PendingChanges>,
+    reverting: bool,
+    send_after_revert: bool,
+    told_reverted_files: Vec<String>,
+    finishing_worktree: bool,
 }
 
 impl EventEmitter<SessionEvent> for AgentSession {}
@@ -1238,6 +1304,8 @@ impl AgentSession {
             } => (entries, subagents, queue),
             SavedTranscript::EntriesOnly(entries) => (entries, Vec::new(), Vec::new()),
         };
+        cx.on_release(|this, cx| turn_changes::log_chat_closed(&this.metadata.id, cx))
+            .detach();
         let transcript = Transcript::load(entries, &languages, cx);
         let subagents = saved_subagents
             .into_iter()
@@ -1293,6 +1361,14 @@ impl AgentSession {
             pending_entries_save: None,
             unfinished_writes: Arc::new(()),
             active_at: Instant::now(),
+            snapshots: None,
+            turn_watch: None,
+            last_snapshot: None,
+            pending_changes: Vec::new(),
+            reverting: false,
+            send_after_revert: false,
+            told_reverted_files: Vec::new(),
+            finishing_worktree: false,
         }
     }
 
@@ -1357,6 +1433,7 @@ impl AgentSession {
             working: self.working,
             needs_input: !self.pending_questions.is_empty(),
             deleted: self.deleted,
+            listing_changes: !self.pending_changes.is_empty(),
         }
     }
 
@@ -1368,6 +1445,7 @@ impl AgentSession {
         self.run.is_some()
             || self.working
             || !self.pending_questions.is_empty()
+            || !self.pending_changes.is_empty()
             || self.has_unsaved_changes()
     }
 
@@ -1584,6 +1662,19 @@ impl AgentSession {
         cx.notify();
     }
 
+    fn queue_first(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+        self.next_queue_id += 1;
+        self.queue.insert(
+            0,
+            QueuedMessage {
+                id: self.next_queue_id,
+                prompt,
+            },
+        );
+        self.save_entries(cx);
+        cx.notify();
+    }
+
     fn take_queued(&mut self, id: u64) -> Option<(usize, Prompt)> {
         let index = self.queue.iter().position(|queued| queued.id == id)?;
         if self.editing_queued == Some(id) {
@@ -1689,6 +1780,7 @@ impl AgentSession {
             skills: skills.clone(),
         };
         self.transcript.truncate(index);
+        self.forget_changes_after(index);
         self.pending_questions.clear();
         self.metadata.dropped_prompt = self.editable_prompt.take();
         if self.last_user_index().is_none() && self.metadata.title == title_from(&prompt.text) {
@@ -1728,10 +1820,16 @@ impl AgentSession {
             .take_while(|entry| matches!(entry, Entry::Notice { is_error: true, .. }))
             .count();
         self.transcript.remove(index..=index + notices);
+        self.forget_changes_after(index);
         self.send_message(prompt, cx);
     }
 
     fn deliver(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+        if self.reverting {
+            self.send_after_revert = true;
+            self.queue_first(prompt, cx);
+            return;
+        }
         let stopping = self.run.as_ref().is_some_and(ActiveRun::stopping);
         let is_command = |prompt: &Prompt| agent_harness::leading_command(&prompt.text).is_some();
         let steering_command = self.run.is_some() && !stopping && !self.can_steer(&prompt);
@@ -1742,16 +1840,7 @@ impl AgentSession {
                 .as_ref()
                 .is_some_and(|pending| is_command(pending) || is_command(&prompt));
         if self.working && (steering_command || merging_command) {
-            self.next_queue_id += 1;
-            self.queue.insert(
-                0,
-                QueuedMessage {
-                    id: self.next_queue_id,
-                    prompt,
-                },
-            );
-            self.save_entries(cx);
-            cx.notify();
+            self.queue_first(prompt, cx);
             return;
         }
         self.user_stopped = false;
@@ -1785,7 +1874,12 @@ impl AgentSession {
         self.hand_to_agent(prompt, new_turn, cx);
     }
 
-    fn hand_to_agent(&mut self, prompt: Prompt, new_turn: bool, cx: &mut Context<Self>) {
+    fn hand_to_agent(&mut self, mut prompt: Prompt, new_turn: bool, cx: &mut Context<Self>) {
+        if new_turn {
+            self.finish_turn_watch(true, cx);
+            self.watch_turn(cx);
+            self.mention_reverted_files(&mut prompt, cx);
+        }
         if new_turn && (self.restart_on_next_send || self.metadata.dropped_prompt.is_some()) {
             self.run = None;
             self.restart_on_next_send = false;
@@ -2148,6 +2242,9 @@ impl AgentSession {
             return;
         }
         self.run_failed = true;
+        self.metadata
+            .reverted_files
+            .append(&mut self.told_reverted_files);
         self.transcript.mark_last_message_undelivered();
         self.push_notice(message, true, cx);
         self.run_ended(cx);
@@ -2168,6 +2265,7 @@ impl AgentSession {
             subagent.transcript.cancel_running_tools();
             subagent.status.get_or_insert(DoneStatus::Interrupted);
         }
+        self.finish_turn_watch(self.prompt_after_stop.is_some(), cx);
         self.save_entries_soon(cx);
         if std::mem::take(&mut self.native_fork_failed)
             && let Some(prompt) = self.native_fork_prompt.take()
@@ -2177,6 +2275,7 @@ impl AgentSession {
             self.metadata.fork_source = None;
             self.save_metadata(cx);
             self.working = true;
+            self.watch_turn(cx);
             self.start_run(prompt, cx);
             cx.notify();
             return;
@@ -2185,6 +2284,7 @@ impl AgentSession {
             Some(prompt) if !self.deleted => {
                 self.working = true;
                 self.working_since = Some(Instant::now());
+                self.watch_turn(cx);
                 self.start_run(prompt, cx);
             }
             _ => {
@@ -2213,6 +2313,11 @@ impl AgentSession {
         self.prompt_after_stop = None;
         self.pending_questions.clear();
         self.working = false;
+        self.turn_watch = None;
+        turn_changes::log_chat_closed(&self.metadata.id, cx);
+        self.snapshots = None;
+        self.last_snapshot = None;
+        self.pending_changes.clear();
         cx.notify();
         vec![
             std::mem::replace(&mut self.save_metadata_task, Task::ready(())),
@@ -2277,23 +2382,24 @@ impl AgentSession {
                 }
             }
             AgentEvent::TextDelta { text } => {
-                self.resume_working();
+                self.resume_working(cx);
                 self.append_text(&text, false, cx)
             }
             AgentEvent::ReasoningDelta { text } => {
-                self.resume_working();
+                self.resume_working(cx);
                 self.append_text(&text, true, cx)
             }
             AgentEvent::AssistantMessageCompleted { .. } => self.transcript.text_block_open = false,
             AgentEvent::Steered { .. } => {
                 self.transcript.text_block_open = false;
-                self.resume_working();
+                self.resume_working(cx);
             }
             AgentEvent::ToolCall { id, call } => {
-                self.resume_working();
+                self.resume_working(cx);
                 if call.is_subagent_spawn() {
                     self.subagents.entry(id.clone()).or_insert_with(Subagent::new);
                 }
+                self.note_tool_call(&call, cx);
                 self.transcript.start_tool(id, call);
                 self.save_entries(cx);
             }
@@ -2303,6 +2409,7 @@ impl AgentSession {
                 output,
                 diff,
             } => {
+                self.note_written_file(diff.as_ref().map(|diff| diff.path.as_str()), cx);
                 self.transcript.finish_tool(&id, is_error, output, diff);
                 self.save_entries(cx);
             }
@@ -2358,6 +2465,13 @@ impl AgentSession {
                     }
                 }
                 self.touch(cx);
+                let subagent_keeps_working = self
+                    .background_tasks
+                    .iter()
+                    .any(|task| task.kind == agent_harness::BackgroundTaskKind::Agent);
+                if !subagent_keeps_working {
+                    self.finish_turn_watch(self.prompt_after_stop.is_some(), cx);
+                }
                 let stopped_in_place = self.run.as_mut().is_some_and(ActiveRun::settle_stop);
                 if stopped_in_place {
                     self.turn_stopped_in_place(status, cx);
@@ -2376,7 +2490,7 @@ impl AgentSession {
             }
             AgentEvent::Compacting { active } => {
                 if active {
-                    self.resume_working();
+                    self.resume_working(cx);
                 }
                 self.compacting = active;
             }
@@ -2488,16 +2602,324 @@ impl AgentSession {
         cx.notify();
     }
 
+    fn watch_turn(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshots) = self
+            .snapshots
+            .as_ref()
+            .filter(|_| self.turn_watch.is_none())
+        else {
+            return;
+        };
+        // A queued message starts right after the turn before it, whose last snapshot may still be running.
+        let before = self
+            .last_snapshot
+            .take()
+            .filter(|snapshot| snapshot.clone().now_or_never().is_none())
+            .unwrap_or_else(|| snapshots.take_in_background(cx));
+        let log_id =
+            turn_changes::log_turn_started(&self.metadata.id, self.metadata.cwd.clone(), cx);
+        self.turn_watch = Some(TurnWatch {
+            log_id,
+            before,
+            changes_files: false,
+            missed_start: false,
+        });
+    }
+
+    fn note_tool_call(&mut self, call: &ToolCall, cx: &mut Context<Self>) {
+        if changes_nothing(call) {
+            return;
+        }
+        if let Some(watch) = &mut self.turn_watch
+            && !watch.changes_files
+        {
+            watch.changes_files = true;
+            watch.missed_start = watch.before.clone().now_or_never().is_none();
+            turn_changes::log_turn_changes_files(watch.log_id, cx);
+        }
+        for path in call.edited_paths() {
+            self.note_written_file(Some(path), cx);
+        }
+    }
+
+    fn note_written_file(&self, path: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(path) = path.filter(|_| self.turn_watch.is_some()) {
+            turn_changes::log_write(Some(&self.metadata.id), self.metadata.cwd.join(path), cx);
+        }
+    }
+
+    fn finish_turn_watch(&mut self, next_prompt_shown: bool, cx: &mut Context<Self>) {
+        let Some(watch) = self.turn_watch.take() else {
+            return;
+        };
+        let Some(snapshots) = self
+            .snapshots
+            .clone()
+            .filter(|_| watch.changes_files && !watch.missed_start)
+        else {
+            turn_changes::log_turn_ended(watch.log_id, Instant::now(), cx);
+            return;
+        };
+        let after = snapshots.take_in_background(cx);
+        self.last_snapshot = Some(after.clone());
+        let mut index = self.transcript.entries.len();
+        if next_prompt_shown {
+            while let Some(Entry::User { .. }) = self.transcript.entries[..index].last() {
+                index -= 1;
+            }
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        let stopped = Instant::now();
+        let compare = cx.spawn({
+            let id = id.clone();
+            async move |this, cx| {
+                let (before, after) = (watch.before.await, after.await);
+                // Files saved while the last snapshot ran can be in it.
+                let writers =
+                    cx.update(|cx| turn_changes::log_turn_ended(watch.log_id, stopped, cx));
+                let compared = cx
+                    .background_spawn(async move {
+                        let (before, after) = (before?, after?);
+                        let mut files = snapshots.compare(&before, &after).await.log_err()?;
+                        let same_commit = before.same_commit(&after);
+                        turn_changes::attribute_changes(
+                            &mut files,
+                            &after.root,
+                            same_commit,
+                            writers,
+                        );
+                        (!files.is_empty()).then(|| (after.root.clone(), files))
+                    })
+                    .await;
+                this.update(cx, |this, cx| this.show_changes(id, compared, cx))
+                    .ok();
+            }
+        });
+        self.pending_changes.push(PendingChanges {
+            id,
+            index,
+            _compare: compare,
+        });
+    }
+
+    fn show_changes(
+        &mut self,
+        id: String,
+        compared: Option<(PathBuf, Vec<turn_changes::FileChange>)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(position) = self
+            .pending_changes
+            .iter()
+            .position(|pending| pending.id == id)
+        else {
+            return;
+        };
+        let index = self.pending_changes.remove(position).index;
+        cx.notify();
+        let Some((root, files)) = compared else {
+            return;
+        };
+        self.transcript
+            .insert(index, Entry::Changes(TurnChanges { id, root, files }));
+        for pending in &mut self.pending_changes {
+            if pending.index >= index {
+                pending.index += 1;
+            }
+        }
+        self.save_entries_soon(cx);
+    }
+
+    fn forget_changes_after(&mut self, index: usize) {
+        self.pending_changes
+            .retain(|pending| pending.index <= index);
+    }
+
+    pub(crate) fn is_finishing_worktree(&self) -> bool {
+        self.finishing_worktree
+    }
+
+    pub(crate) fn set_finishing_worktree(&mut self, finishing: bool, cx: &mut Context<Self>) {
+        self.finishing_worktree = finishing;
+        cx.notify();
+    }
+
+    /// The agent can't resume its own session from another folder, so it gets the conversation as text.
+    fn leave_worktree(&mut self, worktree: &ChatWorktree, cx: &mut Context<Self>) {
+        if self.working {
+            self.user_stopped = true;
+            self.prompt_after_stop = None;
+            self.run_ended(cx);
+        }
+        self.run = None;
+        self.restart_on_next_send = false;
+        self.background_tasks.clear();
+        self.known_tasks.clear();
+        if self.metadata.native_session_id.is_some() || self.metadata.fork_source.is_some() {
+            self.metadata.fork_context = fork_context(&self.transcript.serialize(cx));
+        }
+        self.metadata.leave_worktree(worktree);
+        self.editable_prompt = None;
+        self.last_snapshot = None;
+        if self.snapshots.is_some() {
+            self.snapshots = Some(Snapshots::for_chat(
+                &self.directory,
+                &self.metadata.id,
+                self.metadata.cwd.clone(),
+                cx,
+            ));
+        }
+        for index in 0..self.transcript.entries.len() {
+            if let Entry::Changes(changes) = &mut self.transcript.entries[index]
+                && changes.root == worktree.path
+            {
+                changes.root = worktree.base_path.clone();
+                self.transcript.encode_again(index);
+            }
+        }
+        self.save_metadata(cx);
+        self.save_entries_soon(cx);
+        cx.notify();
+    }
+
+    pub fn is_reverting(&self) -> bool {
+        self.reverting
+    }
+
+    pub fn changed_file_contents(
+        &self,
+        changes: &TurnChanges,
+        cx: &App,
+    ) -> Task<Result<Vec<turn_changes::FileContents>>> {
+        let Some(snapshots) = self.snapshots.clone() else {
+            return Task::ready(Err(anyhow::anyhow!("this chat has no snapshots")));
+        };
+        let changes = changes.clone();
+        cx.background_spawn(async move { snapshots.all_contents(&changes).await })
+    }
+
+    pub fn revert_changes(
+        &mut self,
+        id: &str,
+        direction: Direction,
+        keep: HashSet<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<usize>> {
+        let found = self
+            .transcript
+            .entries
+            .iter()
+            .find_map(|entry| match entry {
+                Entry::Changes(changes) if changes.id == id => Some(changes.clone()),
+                _ => None,
+            });
+        let (Some(mut changes), Some(snapshots)) = (found, self.snapshots.clone()) else {
+            return Task::ready(Err(anyhow::anyhow!("the changes of this turn are gone")));
+        };
+        if self.working || self.reverting {
+            return Task::ready(Err(anyhow::anyhow!(
+                "{}",
+                t!("The agent is working again. Try again when it is done.")
+            )));
+        }
+        self.reverting = true;
+        cx.notify();
+        let root = changes.root.clone();
+        let reverted: Vec<PathBuf> = changes
+            .files
+            .iter()
+            .filter(|file| !file.locked && file.undone == (direction == Direction::Redo))
+            .map(|file| root.join(&file.path))
+            .collect();
+        turn_changes::log_reverted(reverted, cx);
+        let applied = cx.background_spawn(async move {
+            let before = changes.clone();
+            let kept = snapshots.apply(&mut changes, direction, &keep).await?;
+            let touched: Vec<String> = changes
+                .files
+                .iter()
+                .zip(&before.files)
+                .filter(|(after, before)| after.undone != before.undone)
+                .map(|(file, _)| file.path.clone())
+                .collect();
+            anyhow::Ok((changes, touched, kept))
+        });
+        cx.spawn(async move |this, cx| {
+            let applied = applied.await;
+            this.update(cx, |this, cx| {
+                this.reverting = false;
+                cx.notify();
+                let applied = applied.map(|(changes, touched, kept)| {
+                    this.keep_reverted(changes, touched, cx);
+                    kept
+                });
+                if std::mem::take(&mut this.send_after_revert) {
+                    this.send_next_queued(cx);
+                }
+                applied
+            })?
+        })
+    }
+
+    fn keep_reverted(
+        &mut self,
+        changes: TurnChanges,
+        touched: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        turn_changes::log_reverted(touched.iter().map(|path| changes.root.join(path)), cx);
+        let index = self
+            .transcript
+            .entries
+            .iter()
+            .position(|entry| matches!(entry, Entry::Changes(known) if known.id == changes.id));
+        if let Some(index) = index {
+            self.transcript.encode_again(index);
+            self.transcript.entries[index] = Entry::Changes(changes);
+        }
+        for path in touched {
+            if !self.metadata.reverted_files.contains(&path) {
+                self.metadata.reverted_files.push(path);
+            }
+        }
+        self.save_metadata(cx);
+        self.save_entries_soon(cx);
+    }
+
+    fn mention_reverted_files(&mut self, prompt: &mut Prompt, cx: &mut Context<Self>) {
+        self.told_reverted_files.clear();
+        if self.metadata.reverted_files.is_empty()
+            || agent_harness::leading_command(&prompt.text).is_some()
+        {
+            return;
+        }
+        let files = std::mem::take(&mut self.metadata.reverted_files);
+        prompt.text.push_str(&format!(
+            "\n\n(Since your last turn I undid or redid your changes to these files, so read them again before you edit them: {})",
+            files.join(", ")
+        ));
+        self.told_reverted_files = files;
+        self.save_metadata(cx);
+    }
+
     /// The agent can start a turn on its own after a background command or subagent finishes.
-    fn resume_working(&mut self) {
+    fn resume_working(&mut self, cx: &mut Context<Self>) {
         if !self.working {
             self.editable_prompt = None;
             self.working = true;
             self.working_since = Some(Instant::now());
+            self.watch_turn(cx);
         }
     }
 
     fn apply_subagent_event(&mut self, parent: String, event: AgentEvent, cx: &mut Context<Self>) {
+        match &event {
+            AgentEvent::ToolCall { call, .. } => self.note_tool_call(call, cx),
+            AgentEvent::ToolResult {
+                diff: Some(diff), ..
+            } => self.note_written_file(Some(&diff.path), cx),
+            _ => {}
+        }
         let languages = self.languages.clone();
         let subagent = self.subagents.entry(parent).or_insert_with(Subagent::new);
         let transcript = &mut subagent.transcript;
@@ -2885,7 +3307,8 @@ fn fork_context(entries: &[SerializedEntry]) -> Option<String> {
             )),
             SerializedEntry::Thinking { .. }
             | SerializedEntry::Notice { .. }
-            | SerializedEntry::Image { .. } => None,
+            | SerializedEntry::Image { .. }
+            | SerializedEntry::Changes(_) => None,
         })
         .filter(|(_, text)| !text.trim().is_empty())
         .map(|(role, text)| serde_json::json!({ "role": role, "text": text }))
@@ -2933,6 +3356,11 @@ struct GlobalAgentStore(Entity<AgentStore>);
 
 impl Global for GlobalAgentStore {}
 
+#[cfg(test)]
+pub(crate) fn set_global_store(store: Entity<AgentStore>, cx: &mut App) {
+    cx.set_global(GlobalAgentStore(store));
+}
+
 impl EventEmitter<StoreEvent> for AgentStore {}
 
 /// Keeps chats with an agent or unsaved changes alive, so an agent keeps running after its tab is closed.
@@ -2960,6 +3388,7 @@ pub struct AgentStore {
     load_task: Option<Shared<Task<()>>>,
     agent_updates: HashMap<AgentKind, AgentUpdate>,
     idle_sleep_guard: Option<Task<()>>,
+    watches_files: bool,
 }
 
 #[derive(Clone)]
@@ -3229,6 +3658,7 @@ impl AgentStore {
             load_task: None,
             agent_updates: HashMap::default(),
             idle_sleep_guard: None,
+            watches_files: cfg!(not(test)),
         };
         cx.observe_self(|store, cx| store.update_idle_sleep_guard(cx)).detach();
         cx.on_app_quit(|store, cx| {
@@ -3661,6 +4091,11 @@ impl AgentStore {
         });
         self.commands.entry(key).or_default()._task = Some(task);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn watch_files(&mut self) {
+        self.watches_files = true;
     }
 
     #[cfg(test)]
@@ -4149,6 +4584,7 @@ impl AgentStore {
                         }
                         (parent.metadata.clone(), entries, parent.is_working())
                     });
+                entries.retain(|entry| !matches!(entry, SerializedEntry::Changes(_)));
                 let mut metadata = SessionMetadata::new(
                     parent_metadata.kind,
                     parent_metadata.cwd.clone(),
@@ -4159,6 +4595,7 @@ impl AgentStore {
                 metadata.side_chat = side_chat;
                 metadata.project_root = parent_metadata.project_root.clone();
                 metadata.branch = parent_metadata.branch.clone();
+                metadata.worktree = parent_metadata.worktree.clone();
                 metadata.fork_context = fork_context(&entries);
                 if !parent_working {
                     metadata.fork_source = parent_metadata.native_session_id.clone();
@@ -4285,6 +4722,12 @@ impl AgentStore {
         let mut metadata = SessionMetadata::new(kind, cwd, self.new_chat_settings(kind, cx));
         metadata.project_root = project_root.filter(|root| *root != metadata.cwd);
         metadata.branch = branch;
+        metadata.worktree = self
+            .sessions
+            .iter()
+            .filter_map(|known| known.worktree.as_ref())
+            .find(|worktree| metadata.cwd.starts_with(&worktree.path))
+            .cloned();
         let languages = self.languages.clone();
         let directory = self.directory.clone();
         let harness = self.harness(kind);
@@ -4302,6 +4745,108 @@ impl AgentStore {
         self.sort();
         self.track(session.clone(), cx);
         session
+    }
+
+    pub(crate) fn create_worktree_session(
+        &mut self,
+        kind: AgentKind,
+        folder: &Path,
+        worktree: ChatWorktree,
+        cx: &mut Context<Self>,
+    ) -> Entity<AgentSession> {
+        let root = worktree.path.clone();
+        let cwd = if folder.as_os_str().is_empty() {
+            root.clone()
+        } else {
+            root.join(folder)
+        };
+        let branch = worktree.branch.clone();
+        let session = self.create_session_in(kind, cwd, Some(root), Some(branch), cx);
+        session.update(cx, |session, cx| {
+            session.update_metadata(|metadata| metadata.worktree = Some(worktree), cx)
+        });
+        session
+    }
+
+    pub(crate) fn is_working_in(&self, folder: &Path, cx: &App) -> bool {
+        self.live.values().any(|session| {
+            let session = session.read(cx);
+            let is_agent =
+                |task: &BackgroundTask| task.kind == agent_harness::BackgroundTaskKind::Agent;
+            let busy = session.is_working()
+                || session.reverting
+                || !session.pending_changes.is_empty()
+                || session.background_tasks.iter().any(is_agent)
+                || session.known_tasks.values().any(is_agent);
+            busy && session.metadata.cwd.starts_with(folder)
+        })
+    }
+
+    pub(crate) fn stop_idle_agents_in(&mut self, folder: &Path, cx: &mut Context<Self>) {
+        for session in self.live.values() {
+            session.update(cx, |session, _| {
+                if session.metadata.cwd.starts_with(folder) {
+                    session.run = None;
+                }
+            });
+        }
+    }
+
+    pub(crate) fn leave_worktree(
+        &mut self,
+        worktree: &ChatWorktree,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let chats: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|metadata| metadata.cwd.starts_with(&worktree.path))
+            .map(|metadata| metadata.id.clone())
+            .collect();
+        // A worktree can be made from another one, which then can't be merged into anymore.
+        let based_on_it: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|metadata| {
+                let base = metadata.worktree.as_ref().map(|known| &known.base_path);
+                base == Some(&worktree.path)
+            })
+            .map(|metadata| metadata.id.clone())
+            .collect();
+        for id in based_on_it {
+            self.update_session_metadata(
+                &id,
+                |metadata| {
+                    if let Some(known) = &mut metadata.worktree {
+                        known.base_path = worktree.base_path.clone();
+                        known.base_branch = worktree.base_branch.clone();
+                    }
+                },
+                cx,
+            );
+        }
+        let worktree = worktree.clone();
+        cx.spawn(async move |this, cx| {
+            for id in chats {
+                let opening = this.update(cx, |this, cx| this.open_session(&id, cx))?;
+                match opening.await {
+                    Ok(session) => {
+                        session.update(cx, |session, cx| session.leave_worktree(&worktree, cx))
+                    }
+                    Err(error) => {
+                        log::error!("couldn't open chat {id} to move it: {error:#}");
+                        this.update(cx, |this, cx| {
+                            this.update_session_metadata(
+                                &id,
+                                |metadata| metadata.leave_worktree(&worktree),
+                                cx,
+                            )
+                        })?;
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     pub fn open_session(
@@ -4383,6 +4928,7 @@ impl AgentStore {
             let _guard = FILE_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            turn_changes::remove_store(&turn_changes::snapshot_store(&directory, &id)).log_err();
             for path in [
                 metadata_path(&directory, &id),
                 entries_path(&directory, &id),
@@ -4407,6 +4953,11 @@ impl AgentStore {
 
     fn track(&mut self, session: Entity<AgentSession>, cx: &mut Context<Self>) {
         let id = session.read(cx).metadata.id.clone();
+        if self.watches_files {
+            let cwd = session.read(cx).metadata.cwd.clone();
+            let snapshots = Snapshots::for_chat(&self.directory, &id, cwd, cx);
+            session.update(cx, |session, _| session.snapshots = Some(snapshots));
+        }
         let mut listed = session.read(cx).listed_state();
         cx.observe(&session, move |this, session, cx| {
             this.keep_loaded_while_needed(&session, cx);
@@ -4771,6 +5322,7 @@ pub(crate) mod tests {
                     Entry::Tool(tool) => format!("tool {}: {:?}", tool.id, tool.status),
                     Entry::Notice { text, .. } => format!("notice: {text}"),
                     Entry::Image { path } => format!("image: {}", path.display()),
+                    Entry::Changes(changes) => format!("changes: {}", changes.files.len()),
                 })
                 .collect();
             assert_eq!(
@@ -5973,6 +6525,18 @@ done
         });
     }
 
+    pub(crate) fn push_changes(
+        session: &Entity<AgentSession>,
+        changes: TurnChanges,
+        cx: &mut TestAppContext,
+    ) {
+        feed_user(session, "change them", cx);
+        session.update(cx, |session, cx| {
+            session.transcript.entries.push(Entry::Changes(changes));
+            cx.notify();
+        });
+    }
+
     pub(crate) fn feed_events(
         session: &Entity<AgentSession>,
         events: Vec<AgentEvent>,
@@ -6072,6 +6636,7 @@ done
                 Entry::Tool(tool) => format!("tool {}: {:?}", tool.id, tool.status),
                 Entry::Notice { text, .. } => format!("notice: {text}"),
                 Entry::Image { path } => format!("image: {}", path.display()),
+                Entry::Changes(changes) => format!("changes: {}", changes.files.len()),
             })
             .collect()
     }
@@ -7275,6 +7840,7 @@ done
                     id: "patch".into(),
                     call: ToolCall::ApplyPatch {
                         path: Some("b.rs".into()),
+                        paths: Vec::new(),
                     },
                 },
                 AgentEvent::ToolResult {
@@ -7645,5 +8211,298 @@ done
             .await
             .expect("chat reloads");
         assert_eq!(user_texts(&reopened, cx), ["remember me"]);
+    }
+
+    fn changes(session: &Entity<AgentSession>, cx: &mut TestAppContext) -> Vec<TurnChanges> {
+        session.read_with(cx, |session, _| {
+            session
+                .entries()
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::Changes(changes) => Some(changes.clone()),
+                    _ => None,
+                })
+                .collect()
+        })
+    }
+
+    fn start_watched_turn(session: &Entity<AgentSession>, text: &str, cx: &mut TestAppContext) {
+        feed_user(session, text, cx);
+        session.update(cx, |session, cx| {
+            session.working = true;
+            session.watch_turn(cx);
+        });
+        run_until(cx, |cx| {
+            session.read_with(cx, |session, _| {
+                session
+                    .turn_watch
+                    .as_ref()
+                    .is_some_and(|watch| watch.before.clone().now_or_never().is_some())
+            })
+        });
+    }
+
+    fn write_as_agent(
+        session: &Entity<AgentSession>,
+        path: &Path,
+        content: &str,
+        cx: &mut TestAppContext,
+    ) {
+        let call = ToolCall::WriteFile {
+            path: path.to_string_lossy().into_owned(),
+            content: Some(content.into()),
+        };
+        let id = path.to_string_lossy().into_owned();
+        feed_events(session, vec![AgentEvent::ToolCall { id, call }], cx);
+        std::fs::write(path, content).expect("write file");
+    }
+
+    fn finish_turn(session: &Entity<AgentSession>, cx: &mut TestAppContext) {
+        let done = AgentEvent::Done {
+            status: DoneStatus::Completed,
+            result: None,
+            error: None,
+            session_id: None,
+        };
+        feed_events(session, vec![done], cx);
+    }
+
+    #[gpui::test]
+    async fn a_turn_lists_the_files_it_changed_and_can_be_undone(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let project = std::fs::canonicalize(directory.path())
+            .expect("canonical path")
+            .join("project");
+        std::fs::create_dir_all(&project).expect("create project");
+        let git = crate::git_cli::Git::new("git".into(), project.clone());
+        smol::block_on(git.run(&["init", "-q"])).expect("git init");
+        let [edited, other, mine] =
+            ["edited.txt", "other.txt", "mine.txt"].map(|name| project.join(name));
+        for path in [&edited, &other, &mine] {
+            std::fs::write(path, "before\n").expect("write file");
+        }
+        let store = new_store(directory.path(), cx);
+        store.update(cx, |store, _| store.watch_files());
+        let [session, second] = [(); 2].map(|()| {
+            store.update(cx, |store, cx| {
+                store.create_session(AgentKind::Claude, project.clone(), cx)
+            })
+        });
+
+        start_watched_turn(&session, "edit it", cx);
+        start_watched_turn(&second, "edit the other one", cx);
+        write_as_agent(&session, &edited, "after\n", cx);
+        write_as_agent(&second, &other, "after\n", cx);
+        std::fs::write(&mine, "the user\n").expect("write file");
+        cx.update(|cx| turn_changes::log_write(None, mine.clone(), cx));
+        finish_turn(&session, cx);
+        run_until(cx, |cx| !changes(&session, cx).is_empty());
+
+        let listed = changes(&session, cx).remove(0);
+        assert_eq!(
+            listed
+                .files
+                .iter()
+                .map(|file| (file.path.as_str(), file.locked, file.unsure))
+                .collect::<Vec<_>>(),
+            [("edited.txt", false, false)],
+            "what the user and the other chat changed isn't this turn's"
+        );
+
+        let reverting = session.update(cx, |session, cx| {
+            session.revert_changes(&listed.id, Direction::Undo, HashSet::default(), cx)
+        });
+        assert_eq!(reverting.await.expect("undo"), 0);
+        let read = |path: &Path| std::fs::read_to_string(path).expect("read file");
+        assert_eq!(read(&edited), "before\n");
+        assert_eq!(read(&other), "after\n");
+        assert_eq!(read(&mine), "the user\n");
+        assert!(changes(&session, cx)[0].is_undone());
+
+        let mut prompt = Prompt::text("go on");
+        session.update(cx, |session, cx| {
+            session.mention_reverted_files(&mut prompt, cx);
+            assert!(prompt.text.contains("edited.txt"));
+            let mut next = Prompt::text("and now");
+            session.mention_reverted_files(&mut next, cx);
+            assert_eq!(next.text, "and now", "the agent is told once");
+        });
+
+        start_watched_turn(&session, "just talk", cx);
+        finish_turn(&session, cx);
+        cx.run_until_parked();
+        assert_eq!(changes(&session, cx).len(), 1);
+
+        let id = session_id(&session, cx);
+        let saving = store.update(cx, |store, cx| store.finish_saving(cx));
+        saving.await;
+        let reopened = new_store(directory.path(), cx)
+            .update(cx, |store, cx| {
+                store.open_saved_session(id.clone().into(), cx)
+            })
+            .await
+            .expect("chat reloads");
+        assert!(changes(&reopened, cx)[0].is_undone());
+
+        let snapshots = turn_changes::snapshot_store(directory.path(), &id);
+        assert!(snapshots.exists());
+        store.update(cx, |store, cx| store.delete_session(&id, cx));
+        run_until(cx, |_| !snapshots.exists());
+    }
+
+    #[gpui::test]
+    async fn a_message_sent_during_an_undo_waits_for_it(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let project = directory.path().join("project");
+        std::fs::create_dir_all(&project).expect("create project");
+        let git = crate::git_cli::Git::new("git".into(), project.clone());
+        smol::block_on(git.run(&["init", "-q"])).expect("git init");
+        let store = new_store(directory.path(), cx);
+        store.update(cx, |store, _| store.watch_files());
+        let session = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Claude, project.clone(), cx)
+        });
+        let turn = TurnChanges {
+            id: "turn".into(),
+            root: project,
+            files: Vec::new(),
+        };
+        push_changes(&session, turn, cx);
+        let reverting = session.update(cx, |session, cx| {
+            let reverting = session.revert_changes("turn", Direction::Undo, HashSet::default(), cx);
+            session.send_message("go on", cx);
+            assert_eq!(session.queue.len(), 1);
+            reverting
+        });
+        assert_eq!(user_texts(&session, cx), ["change them"]);
+        reverting.await.expect("undo");
+        assert_eq!(user_texts(&session, cx), ["change them", "go on"]);
+        session.read_with(cx, |session, _| assert!(session.queue.is_empty()));
+    }
+
+    #[gpui::test]
+    async fn changes_stay_with_their_turn_when_the_next_one_already_started(
+        cx: &mut TestAppContext,
+    ) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let store = new_store(directory.path(), cx);
+        let session = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Claude, directory.path().to_path_buf(), cx)
+        });
+        feed_user(&session, "first", cx);
+        session.update(cx, |session, _| {
+            for id in ["a", "b"] {
+                session.pending_changes.push(PendingChanges {
+                    id: id.into(),
+                    index: session.transcript.entries.len(),
+                    _compare: Task::ready(()),
+                });
+                session
+                    .transcript
+                    .push_user("next".into(), Vec::new(), Vec::new());
+            }
+        });
+        let compared = || {
+            Some((
+                directory.path().to_path_buf(),
+                Vec::<turn_changes::FileChange>::new(),
+            ))
+        };
+        session.update(cx, |session, cx| {
+            session.show_changes("a".into(), compared(), cx);
+            session.show_changes("b".into(), compared(), cx);
+            session.show_changes("gone".into(), compared(), cx);
+        });
+        let order: Vec<String> = session.read_with(cx, |session, _| {
+            session
+                .entries()
+                .iter()
+                .map(|entry| match entry {
+                    Entry::User { text, .. } => text.to_string(),
+                    Entry::Changes(changes) => changes.id.clone(),
+                    _ => String::new(),
+                })
+                .collect()
+        });
+        assert_eq!(order, ["first", "a", "next", "b", "next"]);
+    }
+
+    #[gpui::test]
+    async fn chats_leave_a_finished_worktree_with_their_conversation(cx: &mut TestAppContext) {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let store = new_store(directory.path(), cx);
+        let worktree = ChatWorktree {
+            path: directory.path().join("worktrees/calm-river/project"),
+            branch: "calm-river".into(),
+            base_path: directory.path().join("project"),
+            base_branch: "main".into(),
+        };
+        let session = store.update(cx, |store, cx| {
+            store.create_worktree_session(
+                AgentKind::Claude,
+                Path::new("crates"),
+                worktree.clone(),
+                cx,
+            )
+        });
+        let root = worktree.path.clone();
+        let sibling = store.update(cx, |store, cx| {
+            store.create_session(AgentKind::Claude, root.clone(), cx)
+        });
+        session.read_with(cx, |session, _| {
+            let metadata = session.metadata();
+            assert_eq!(metadata.cwd, root.join("crates"));
+            assert_eq!(metadata.project_root(), root);
+            assert_eq!(metadata.worktree.as_ref(), Some(&worktree));
+        });
+        sibling.read_with(cx, |sibling, _| {
+            assert_eq!(sibling.metadata().worktree.as_ref(), Some(&worktree))
+        });
+        feed_user(&session, "remember me", cx);
+        session.update(cx, |session, cx| {
+            session.set_native_session_id("native".into(), cx);
+            session.transcript.entries.push(Entry::Changes(TurnChanges {
+                id: "turn".into(),
+                root: root.clone(),
+                files: Vec::new(),
+            }));
+        });
+        cx.run_until_parked();
+
+        let nested = store.update(cx, |store, cx| {
+            let nested = ChatWorktree {
+                path: directory.path().join("worktrees/wild-sea/project"),
+                branch: "wild-sea".into(),
+                base_path: root.clone(),
+                base_branch: worktree.branch.clone(),
+            };
+            store.create_worktree_session(AgentKind::Claude, Path::new(""), nested, cx)
+        });
+        session.update(cx, |session, _| session.working = true);
+
+        let moving = store.update(cx, |store, cx| store.leave_worktree(&worktree, cx));
+        moving.await.expect("chats move");
+        session.read_with(cx, |session, _| {
+            let metadata = session.metadata();
+            assert!(!session.is_working());
+            assert_eq!(metadata.cwd, worktree.base_path.join("crates"));
+            assert_eq!(metadata.native_session_id, None);
+            assert!(
+                metadata
+                    .fork_context
+                    .as_ref()
+                    .is_some_and(|context| context.contains("remember me"))
+            );
+            assert_eq!(metadata.worktree, None);
+        });
+        assert_eq!(changes(&session, cx)[0].root, worktree.base_path);
+        nested.read_with(cx, |nested, _| {
+            let known = nested.metadata().worktree.clone().expect("still there");
+            assert_eq!(known.base_path, worktree.base_path);
+            assert_eq!(known.base_branch, "main");
+        });
+        sibling.read_with(cx, |sibling, _| {
+            assert_eq!(sibling.metadata().cwd, worktree.base_path)
+        });
     }
 }

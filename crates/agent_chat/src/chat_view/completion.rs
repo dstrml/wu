@@ -49,6 +49,7 @@ enum Row {
     Command(CommandItem),
     Skill(agent_harness::Skill),
     Mention(MentionItem),
+    Code { path: PathBuf, label: String },
 }
 
 impl Row {
@@ -57,6 +58,11 @@ impl Row {
             Row::Command(item) if item.is_skill => IconName::AgentWidget,
             Row::Command(_) => IconName::AgentCommand,
             Row::Skill(_) => IconName::AgentWidget,
+            Row::Code { path, .. } => {
+                return file_icon(path, false, cx)
+                    .size(IconSize::Custom(ui(size)))
+                    .into_any_element();
+            }
             Row::Mention(item) => {
                 return file_icon(&item.path, item.is_dir, cx)
                     .size(IconSize::Custom(ui(size)))
@@ -71,6 +77,7 @@ impl Row {
             Row::Command(item) => format!("/{}", item.name),
             Row::Skill(skill) => skill_display_name(&skill.name),
             Row::Mention(item) => item.label.clone(),
+            Row::Code { label, .. } => label.clone(),
         }
     }
 
@@ -79,6 +86,7 @@ impl Row {
             Row::Command(item) => item.detail.clone(),
             Row::Skill(skill) => skill.description.clone(),
             Row::Mention(item) => item.detail.clone(),
+            Row::Code { .. } => String::new(),
         }
     }
 }
@@ -100,7 +108,7 @@ fn skill_display_name(name: &str) -> String {
         .join(" ")
 }
 
-fn mention_text(path: &Path, is_dir: bool, cwd: &Path) -> String {
+pub(super) fn mention_text(path: &Path, is_dir: bool, cwd: &Path) -> String {
     let shown = path.strip_prefix(cwd).unwrap_or(path).to_string_lossy();
     let mut text = format!("@{shown}");
     if is_dir && !text.ends_with('/') {
@@ -253,6 +261,7 @@ impl ChatView {
                 Row::Command(item) => item.name,
                 Row::Skill(skill) => skill.name,
                 Row::Mention(item) => item.label,
+                Row::Code { label, .. } => label,
             })
             .collect()
     }
@@ -558,6 +567,7 @@ impl ChatView {
                 format!("${}", skill.name)
             }
             Row::Mention(item) => mention_text(&item.path, item.is_dir, &cwd),
+            Row::Code { .. } => return,
         };
         let badge_range = range.start..range.start + text.len();
         self.insert_at_token(range, text, window, cx);
@@ -604,6 +614,17 @@ impl ChatView {
             start += text.len() + 1;
         }
         window.focus(&self.composer.focus_handle(cx), cx);
+    }
+
+    pub(super) fn show_code_badge(
+        &mut self,
+        range: Range<usize>,
+        path: PathBuf,
+        label: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_badge(range, Row::Code { path, label }, window, cx);
     }
 
     fn show_badge(

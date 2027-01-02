@@ -31,7 +31,7 @@ fn tool_chip_content_raw(call: &crate::ToolCall) -> (SharedString, String) {
         ToolCall::ReadFile { path } => (t!("Read"), path.clone()),
         ToolCall::WriteFile { path, .. } => (t!("Write"), path.clone()),
         ToolCall::EditFile { path, .. } => (t!("Edit"), path.clone()),
-        ToolCall::ApplyPatch { path } => (
+        ToolCall::ApplyPatch { path, .. } => (
             t!("Patch"),
             path.clone().unwrap_or_else(|| t!("workspace").to_string()),
         ),
@@ -93,7 +93,7 @@ pub fn tool_group_summary(tools: &[(&crate::ToolCall, bool)]) -> String {
                     edited.push(path);
                 }
             }
-            ToolCall::ApplyPatch { path } => {
+            ToolCall::ApplyPatch { path, .. } => {
                 let p = path.as_deref().unwrap_or("patch");
                 if !edited.contains(&p) {
                     edited.push(p);
@@ -182,7 +182,7 @@ pub fn tool_call_text(call: &crate::ToolCall) -> String {
             None => path.clone(),
         },
         ToolCall::EditFile { path, .. } => path.clone(),
-        ToolCall::ApplyPatch { path } => {
+        ToolCall::ApplyPatch { path, .. } => {
             path.clone().unwrap_or_else(|| t!("workspace").to_string())
         }
         ToolCall::Search { pattern, path } => search_detail(pattern, path.as_deref()),

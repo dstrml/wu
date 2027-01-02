@@ -118,6 +118,7 @@ impl EditorElement {
                 .is_some_and(|(_, buffer_snapshot)| {
                     project::File::from_dyn(buffer_snapshot.file()).is_some()
                 })
+                || editor.offers_line_comments(cx)
             {
                 let is_visible = editor
                     .gutter_hover_button

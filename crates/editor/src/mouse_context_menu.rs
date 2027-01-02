@@ -1,8 +1,8 @@
 use crate::{
     Copy, CopyAndTrim, CopyPermalinkToLine, Cut, DisplayPoint, DisplaySnapshot, Editor,
     EvaluateSelectedText, FindAllReferences, GoToDeclaration, GoToDefinition, GoToImplementation,
-    GoToTypeDefinition, Paste, Rename, RevealInFileManager, RunToCursor, SelectMode,
-    SelectionEffects, SelectionExt, ToDisplayPoint, ToggleCodeActions,
+    GoToTypeDefinition, LineCommentHandler, Paste, Rename, RevealInFileManager, RunToCursor,
+    SelectMode, SelectionEffects, SelectionExt, ToDisplayPoint, ToggleCodeActions,
     actions::{Format, FormatSelections},
     selections_collection::SelectionsCollection,
 };
@@ -220,6 +220,8 @@ pub fn deploy_context_menu(
         let run_to_cursor = window.is_action_available(&RunToCursor, cx);
         let format_selections = window.is_action_available(&FormatSelections, cx);
 
+        let offers_comments = cx.has_global::<LineCommentHandler>();
+
         let is_markdown = editor
             .buffer()
             .read(cx)
@@ -289,6 +291,18 @@ pub fn deploy_context_menu(
                         quick_launch: false,
                     }),
                 )
+                .when(offers_comments, |builder| {
+                    builder
+                        .separator()
+                        .action(
+                            t!("Add to Agent Chat"),
+                            Box::new(wu_actions::agent_chat::AddSelectionToChat),
+                        )
+                        .action(
+                            t!("Comment for Agent…"),
+                            Box::new(wu_actions::agent_chat::CommentForAgent),
+                        )
+                })
                 .separator()
                 .action(t!("Cut"), Box::new(Cut))
                 .action(t!("Copy"), Box::new(Copy))

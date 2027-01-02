@@ -206,6 +206,9 @@ pub enum ToolCall {
     ApplyPatch {
         #[serde(skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+        /// Filled when one patch changes several files.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
     },
     Search {
         pattern: String,
@@ -241,6 +244,24 @@ pub enum ToolCall {
 }
 
 impl ToolCall {
+    pub fn edited_paths(&self) -> Vec<&str> {
+        match self {
+            ToolCall::WriteFile { path, .. } | ToolCall::EditFile { path, .. } => vec![path],
+            ToolCall::ApplyPatch { path, paths } => {
+                path.iter().chain(paths).map(String::as_str).collect()
+            }
+            ToolCall::Unknown {
+                name,
+                input: Some(input),
+            } if name == "NotebookEdit" => input
+                .get("notebook_path")
+                .and_then(serde_json::Value::as_str)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn is_subagent_spawn(&self) -> bool {
         let name = match self {
             ToolCall::Unknown { name, .. } => name,
@@ -541,6 +562,24 @@ pub enum AgentEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_tools_name_every_file_they_change() {
+        let patch = ToolCall::ApplyPatch {
+            path: None,
+            paths: vec!["a".into(), "b".into()],
+        };
+        assert_eq!(patch.edited_paths(), ["a", "b"]);
+        let notebook = ToolCall::Unknown {
+            name: "NotebookEdit".into(),
+            input: Some(serde_json::json!({ "notebook_path": "n.ipynb" })),
+        };
+        assert_eq!(notebook.edited_paths(), ["n.ipynb"]);
+        let saved: ToolCall =
+            serde_json::from_value(serde_json::to_value(&patch).expect("encodes"))
+                .expect("decodes");
+        assert_eq!(saved, patch);
+    }
 
     #[test]
     fn agent_event_round_trips() {

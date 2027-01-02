@@ -5,12 +5,16 @@ mod chat_search;
 mod chat_style;
 mod chat_view;
 mod commit_message;
+mod git_cli;
 mod model_picker;
 mod notifications;
 mod saved_chats;
 mod session;
 mod slash_commands;
+mod turn_changes;
+mod turn_diff_view;
 mod usage_rings;
+mod worktree_chat;
 
 pub use agent_chat_settings::{AgentChatSettings, CommitMessageSettings};
 pub use agent_panel::AgentPanel;
@@ -44,6 +48,8 @@ actions!(
         NewOpencodeChat,
         /// Starts a new Antigravity chat.
         NewAntigravityChat,
+        /// Starts a new chat in its own Git worktree.
+        NewWorktreeChat,
         /// Continues a chat started in Claude Code, Codex, OpenCode or Antigravity.
         ContinueSavedChat,
         /// Sends the message in the chat box.
@@ -121,6 +127,9 @@ pub fn init(shell_env_loaded: Option<futures::channel::oneshot::Receiver<()>>, c
     agent_panel::init(cx);
     chat_panel::init(cx);
     chat_search::init(cx);
+    turn_changes::watch_user_saves(cx);
+    chat_view::code_references::init(cx);
+    worktree_chat::init(cx);
     watch_enabled(cx);
 }
 
